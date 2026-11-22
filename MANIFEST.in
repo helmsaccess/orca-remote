@@ -1,0 +1,7 @@
+include README.md COPYING
+recursive-include tools *.py
+include tools/spd-orca-remote
+recursive-include orca_extension *.py *.po *.pot
+recursive-include native *.c *.md
+recursive-include stubs *.pyi
+recursive-include tests *.py

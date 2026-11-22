@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orca-remote"
+dynamic = ["version"]
+description = "Speech Dispatcher to NVDA RDAccess over XRDP"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "GPL-2.0-or-later"
+
+[tool.setuptools.dynamic]
+version = {attr = "orca_remote.__version__"}
+
+[project.scripts]
+spd-orca-remote = "orca_remote.module:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.mypy]
+mypy_path = "stubs"
+python_version = "3.11"
+strict = true

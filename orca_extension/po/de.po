@@ -1,0 +1,88 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: orca_remote_control 0.2.1\n"
+"PO-Revision-Date: 2026-11-15 00:00+0000\n"
+"Last-Translator: Orca Remote contributors\n"
+"Language-Team: German\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Orca Remote"
+msgstr "Orca Remote"
+
+msgid "Use local NVDA speech and braille over Remote Desktop."
+msgstr "Lokale NVDA-Sprache und Braille über Remotedesktop verwenden."
+
+msgid "Automatically use NVDA speech"
+msgstr "NVDA automatisch für Sprache verwenden"
+
+msgid "Use NVDA braille automatically"
+msgstr "NVDA automatisch für Braille verwenden"
+
+msgid "Announce connection changes"
+msgstr "Verbindungsänderungen ansagen"
+
+msgid "Use NVDA speech automatically"
+msgstr "NVDA automatisch für Sprache verwenden"
+
+msgid "Return to local speech"
+msgstr "Zur lokalen Sprachausgabe wechseln"
+
+msgid "Toggle NVDA braille"
+msgstr "NVDA-Braille ein- oder ausschalten"
+
+msgid "Report remote speech and braille status"
+msgstr "Status von Remote-Sprache und Braille ansagen"
+
+msgid "NVDA speech connected."
+msgstr "Sprachausgabe mit NVDA verbunden."
+
+msgid "Using local speech."
+msgstr "Lokale Sprachausgabe wird verwendet."
+
+msgid "NVDA braille connected."
+msgstr "Braille mit NVDA verbunden."
+
+msgid "NVDA braille disconnected."
+msgstr "Brailleverbindung zu NVDA getrennt."
+
+msgid "NVDA speech is not ready. Local speech remains active."
+msgstr "NVDA-Sprache ist noch nicht bereit. Die lokale Sprachausgabe bleibt aktiv."
+
+msgid "NVDA braille enabled."
+msgstr "NVDA-Braille eingeschaltet."
+
+msgid "NVDA braille disabled."
+msgstr "NVDA-Braille ausgeschaltet."
+
+msgid "Speech: NVDA."
+msgstr "Sprache: NVDA."
+
+msgid "Speech: local."
+msgstr "Sprache: lokal."
+
+#, python-brace-format
+
+msgid "Braille: NVDA, {cells} cells."
+msgstr "Braille: NVDA, {cells} Zellen."
+
+msgid "Remote braille is disabled."
+msgstr "Remote-Braille ist ausgeschaltet."
+
+msgid "Remote braille could not start. Check the installation."
+msgstr "Remote-Braille konnte nicht gestartet werden. Bitte die Installation prüfen."
+
+msgid "Waiting for an NVDA braille display."
+msgstr "Warte auf eine NVDA-Braillezeile."
+
+msgid "Could not switch to local speech. Check Orca speech settings."
+msgstr "Wechsel zur lokalen Sprachausgabe fehlgeschlagen. Bitte Orcas Spracheinstellungen prüfen."
+
+msgid "Local braille could not be restored yet. Retrying."
+msgstr "Die lokale Brailleausgabe konnte noch nicht wiederhergestellt werden. Ein neuer Versuch folgt."
+
+msgid "Speech status unavailable."
+msgstr "Sprachstatus nicht verfügbar."
