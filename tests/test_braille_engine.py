@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from orca_remote.braille_engine import BrailleEngine
 from orca_remote.native_braille import NativeEndpoint
@@ -144,6 +145,12 @@ class BrailleEngineTests(unittest.TestCase):
         self.assertEqual(40, self.endpoint.columns)
         self.assertTrue(self.engine.ready.is_set())
 
+    def test_legacy_framed_request_is_answered_in_json(self):
+        answer = {"type": "attribute_value", "attribute": "timeSinceInput", "value": 0}
+        self.peer.input.put(b"B@\x10\x00`timeSinceInput`")
+        self.wait(lambda: answer in self.peer.sent)
+        self.assertFalse(self.peer.closed)
+
     def test_disconnect_closes_native_device_and_discards_readiness(self):
         native = self.connect()
         self.peer.input.put(b"\x13")
@@ -164,6 +171,81 @@ class BrailleEngineTests(unittest.TestCase):
         self.wait(lambda: self.peer.closed)
         self.assertEqual(b"", native.recv(4))
         self.assertFalse(self.engine.ready.is_set())
+
+
+class SocketPeer:
+    """Socket-backed channel like XrdpChannel: exposes fileno() for the worker's select()."""
+
+    def __init__(self):
+        self.sock, self.remote = socket.socketpair()
+        self.remote.settimeout(1)
+        self.buffer = b""
+
+    def fileno(self):
+        return self.sock.fileno()
+
+    def read(self, timeout):
+        self.sock.settimeout(timeout)
+        try:
+            data = self.sock.recv(65536)
+        except TimeoutError:
+            return None
+        if not data:
+            raise ConnectionError
+        return data
+
+    def write(self, data):
+        self.sock.settimeout(1)
+        self.sock.sendall(data)
+
+    def close(self):
+        self.sock.close()
+
+    def display(self):
+        while True:
+            while b"\n" in self.buffer:
+                line, _, self.buffer = self.buffer.partition(b"\n")
+                message = json.loads(line)
+                if message["type"] == "display":
+                    return message["cells"]
+            self.buffer += self.remote.recv(65536)
+
+
+class NativeWakeTests(unittest.TestCase):
+    def test_native_driver_activity_ends_the_channel_wait(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        endpoint = NativeEndpoint(Path(work.name), ":99")
+        peer = SocketPeer()
+        self.addCleanup(peer.remote.close)
+        # A pass that long is only fast enough when the driver's descriptors are watched.
+        with patch("orca_remote.braille_engine.TICK", 1.5):
+            engine = BrailleEngine(lambda: peer, endpoint, peer_timeout=3600)
+            engine.start()
+            self.addCleanup(engine.close)
+            started = time.monotonic()
+            peer.remote.sendall(
+                b"\x11"
+                + encode("protocol_version", version=2, channel="NVDA-BRAILLE")
+                + encode("attribute_value", attribute="orcaBrailleInput", value=True)
+                + encode("attribute_value", attribute="orcaBrailleDimensions", value=[2, 1])
+            )
+            self.assertTrue(engine.peer_ready.wait(1))
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as native:
+                native.settimeout(1)
+                native.connect(str(endpoint.path))
+                self.assertEqual(b"ORB1", native.recv(8)[:4])
+                self.assertTrue(engine.ready.wait(1))
+                for cells in (b"\x01\x02", b"\x03\x04"):
+                    native.sendall(b"D\x02\x00" + cells)
+                    self.assertEqual(list(cells), peer.display())
+                peer.remote.sendall(encode("braille_input", action="route", argument=1))
+                self.assertEqual(b"K\x05\x01\x00", native.recv(4))
+            self.assertLess(time.monotonic() - started, 1)
+            engine.stopping.set()
+            peer.remote.sendall(b"\n")
+            engine.thread.join(2)
+        self.assertFalse(engine.thread.is_alive())
 
 
 if __name__ == "__main__":

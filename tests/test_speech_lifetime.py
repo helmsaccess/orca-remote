@@ -176,6 +176,7 @@ class SpeechLifetimeTests(unittest.TestCase):
 
         def lose_peer() -> None:
             peer.now = 7
+            peer.engine.stopping.set()
 
         peer.steps = [
             peer.negotiate,
@@ -187,7 +188,8 @@ class SpeechLifetimeTests(unittest.TestCase):
         self.assertEqual(["701 BEGIN", "703 STOP"], peer.events)
         self.assertTrue(peer.closed)
         self.assertFalse(peer.engine.ready.is_set())
-        self.assertEqual(1, peer.cancel_ack_reads)
+        # CANCEL stays queued for a restored peer; a silent one cannot acknowledge it.
+        self.assertEqual(0, peer.cancel_ack_reads)
         self.assertTrue(any(message["type"] == "cancel" for message in peer.sent))
 
 

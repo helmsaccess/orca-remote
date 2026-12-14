@@ -100,21 +100,30 @@ class NativeEndpoint:
         self.client = client
         self.decoder = CellDecoder(self.columns * self.rows)
 
+    def descriptors(self) -> list[int]:
+        """Readable when poll() has work: the driver's cells, else a pending driver connection."""
+        source = self.client or self.listener
+        return [source.fileno()] if source is not None else []
+
     def poll(self) -> bytes | None:
         self._accept()
-        if self.client is None or self.decoder is None:
-            return None
-        try:
-            data = self.client.recv(4096)
-        except BlockingIOError:
-            return None
-        except OSError:
-            self._drop_client()
-            return None
-        if not data:
-            self._drop_client()
-            return None
-        return self.decoder.feed(data)
+        latest: bytes | None = None
+        # Read until EAGAIN so the newest complete frame wins; bounded against a flooding driver.
+        for _ in range(16):
+            if self.client is None or self.decoder is None:
+                break
+            try:
+                data = self.client.recv(4096)
+            except BlockingIOError:
+                break
+            except OSError:
+                self._drop_client()
+                break
+            if not data:
+                self._drop_client()
+                break
+            latest = self.decoder.feed(data) or latest
+        return latest
 
     def send_input(self, command: Input) -> bool:
         frame = command.native(self.columns * self.rows)

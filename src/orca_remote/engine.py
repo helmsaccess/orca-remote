@@ -9,15 +9,24 @@ by the transport heartbeat and does not imply successful speech completion.
 from __future__ import annotations
 
 import queue
+import select
+import socket
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from .protocol import CHANNEL, Decoder, Message, ProtocolError, encode
-from .transport import Channel
+from .transport import Channel, Selectable
 from .utterance import Part
 from .voices import Voice, find_voice
+
+# Upper bound for one worker pass; timers below are checked at this granularity.
+TICK = 0.02
+
+
+class PeerGone(ConnectionError):
+    """The peer cannot answer any more: EOF, rd_pipe XOFF, no client, or an expired heartbeat."""
 
 
 @dataclass(frozen=True)
@@ -74,10 +83,36 @@ class Engine:
         self.supported: set[str] = set()
         self.voices: tuple[Voice, ...] | None = None
         self.next_index = 1
+        self.wake_r: socket.socket | None = None
+        self.wake_w: socket.socket | None = None
         self.thread = threading.Thread(target=self._run, name="orca-remote-io", daemon=True)
 
     def start(self) -> None:
+        self.wake_r, self.wake_w = socket.socketpair()
+        self.wake_r.setblocking(False)
+        self.wake_w.setblocking(False)
         self.thread.start()
+
+    def _wake(self) -> None:
+        # Called with the lock held; the worker closes the pair under the same lock.
+        if self.wake_w is not None:
+            try:
+                self.wake_w.send(b"\0")
+            except OSError:
+                # A full buffer already holds a pending wake-up. Never block the caller.
+                pass
+
+    def _read(self, channel: Channel, timeout: float) -> bytes | None:
+        wake = self.wake_r
+        if wake is None or not isinstance(channel, Selectable):
+            return channel.read(timeout)
+        readable, _, _ = select.select([channel, wake], [], [], timeout)
+        if wake in readable:
+            try:
+                wake.recv(4096)
+            except BlockingIOError:
+                pass
+        return channel.read(timeout) if channel in readable else None
 
     def _selected_voice(self, selected: str) -> Voice | None:
         """Return the NVDA voice for an Orca voice name, or None for NVDA's current voice.
@@ -105,6 +140,7 @@ class Engine:
                 self.pending = True
             except queue.Full:
                 return False
+            self._wake()
             return True
 
     def stop(self, paused: bool = False) -> None:
@@ -117,6 +153,7 @@ class Engine:
             self._clear()
             if self.ready.is_set() and (target_id is not None or not self.correlated):
                 self.commands.put_nowait(Cancel(target_id))
+                self._wake()
             if was_active:
                 self._emit_terminal("704 PAUSE" if paused else "703 STOP", was_started)
 
@@ -131,6 +168,8 @@ class Engine:
 
     def close(self) -> None:
         self.stopping.set()
+        with self.lock:
+            self._wake()
         self.thread.join(timeout=3)
         try:
             if self.status:
@@ -335,7 +374,7 @@ class Engine:
             if self.version_seen and self.correlated and self.session_ready:
                 self.ready.set()
         elif message.kind == "disconnected":
-            raise ConnectionError("rd_pipe disconnected")
+            raise PeerGone("rd_pipe disconnected")
         elif message.kind == "request":
             values: dict[str, object] = {
                 "protocolVersion": 2,
@@ -375,9 +414,20 @@ class Engine:
                         self.event("700-" + mark + "\n700 INDEX MARK")
 
     def _run(self) -> None:
+        try:
+            self._serve()
+        finally:
+            with self.lock:
+                for wake in (self.wake_r, self.wake_w):
+                    if wake is not None:
+                        wake.close()
+                self.wake_r = self.wake_w = None
+
+    def _serve(self) -> None:
         while not self.stopping.is_set():
             channel: Channel | None = None
             cancel_target: int | None = None
+            gone = False
             try:
                 channel = self.factory()
                 decoder = Decoder()
@@ -386,12 +436,15 @@ class Engine:
                 ping_at = opened
                 report_at = opened
                 while not self.stopping.is_set():
-                    data = channel.read(0.02)
+                    try:
+                        data = self._read(channel, TICK)
+                    except ConnectionError as error:
+                        raise PeerGone("RDP peer disconnected") from error
                     if data:
                         for message in decoder.feed(data):
                             self._receive(channel, message)
                     if not self.peer_seen and time.monotonic() - opened > self.connect_timeout:
-                        raise TimeoutError("RDP pipe has no client")
+                        raise PeerGone("RDP pipe has no client")
                     if not self.ready.is_set() and time.monotonic() > handshake:
                         raise TimeoutError("rdAccess v2 negotiation timed out")
                     now = time.monotonic()
@@ -400,22 +453,24 @@ class Engine:
                         report_at = now + 0.5
                     if self.version_seen and not self.ready.is_set() and now >= ping_at:
                         channel.write(encode("attribute_request", attribute="speechSessionReady"))
-                        ping_at = now + 0.25
+                        # NVDA usually becomes ready within milliseconds; back off after that.
+                        ping_at = now + (0.05 if now - opened < 1 else 0.25)
                     if self.ready.is_set():
                         if now - self.last_peer_reply > self.peer_timeout:
-                            raise TimeoutError("RDP peer heartbeat expired")
+                            raise PeerGone("RDP peer heartbeat expired")
                         if now >= ping_at:
                             channel.write(
                                 encode("attribute_request", attribute="speechSessionReady")
                             )
                             ping_at = now + 0.5
-                        try:
-                            cmd = self.commands.get_nowait()
-                        except queue.Empty:
-                            pass
-                        else:
+                        while True:
+                            try:
+                                cmd = self.commands.get_nowait()
+                            except queue.Empty:
+                                break
                             self._send(channel, cmd)
-            except (OSError, ValueError, RuntimeError):
+            except (OSError, ValueError, RuntimeError) as error:
+                gone = isinstance(error, PeerGone)
                 # Preserve the correlation before disconnect clears local state. The
                 # RDP transport may buffer writes during a transient network outage.
                 # Queue CANCEL before channel close so restored peers cannot retain
@@ -437,9 +492,11 @@ class Engine:
                     if channel and target is not None:
                         # A bounded correlated cancellation acknowledgement precedes channel close.
                         # It cannot cancel a newer request belonging to the same client handler.
+                        # A peer known to be gone still gets the buffered CANCEL but cannot
+                        # acknowledge it; do not delay the reconnect by waiting for that.
                         try:
                             channel.write(encode("cancel", utterance=target))
-                            deadline = time.monotonic() + 1
+                            deadline = time.monotonic() + (0 if gone else 1)
                             while time.monotonic() < deadline:
                                 data = channel.read(0.05)
                                 if data and any(

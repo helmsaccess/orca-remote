@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shlex
 import stat
 import subprocess
@@ -175,14 +176,19 @@ class Layout:
 
 
 def approve(remove: bool = False) -> None:
-    subprocess.run(
-        ["orca", "--revoke-extension" if remove else "--approve-extension", PACKAGE],
-        check=True,
-        timeout=30,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # Orca's revoke fails for an extension that is not approved, for example
+    # after the user revoked it in Orca's preferences. Removal runs while the
+    # package is still present, so approving it first makes revoking idempotent.
+    actions = ["--approve-extension", "--revoke-extension"] if remove else ["--approve-extension"]
+    for action in actions:
+        subprocess.run(
+            ["orca", action, PACKAGE],
+            check=True,
+            timeout=30,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
 
 def snapshot(path: Path) -> tuple[bytes | None, int]:
@@ -375,8 +381,18 @@ class Installer:
         for name in self._managed(receipt):
             source = Path(name)
             if source.suffix == ".py" and source.is_relative_to(self.layout.package):
-                for cache in (source.parent / "__pycache__").glob(source.stem + ".*.pyc"):
-                    check_parents(cache)
+                caches = source.parent / "__pycache__"
+                # Interpreters create this directory with their own umask; Speech
+                # Dispatcher starts our module with umask 007. Its private parent
+                # directories are checked, the directory itself only for ownership.
+                check_parents(caches)
+                try:
+                    info = caches.lstat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                    continue
+                for cache in caches.glob(source.stem + ".*.pyc"):
                     info = cache.lstat()
                     if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid():
                         cache.unlink()
@@ -420,11 +436,34 @@ class Installer:
             raise
 
 
+def orca_version(output: str) -> str | None:
+    """Return the version from `orca --version`, e.g. "51.2" or "52.alpha"."""
+    match = re.search(r"\bOrca version ([^\s,]+)", output)
+    return match[1] if match else None
+
+
+def verified_orca(version: str | None) -> bool:
+    """Orca releases whose extension API this package was exercised against.
+
+    52.alpha is the GNOME Orca main development state; a later 52 pre-release
+    or release needs its own verification before it is accepted here.
+    """
+    return version is not None and re.fullmatch(r"51\.\d+(\.\d+)?|52\.alpha", version) is not None
+
+
 def prerequisites() -> None:
     if sys.version_info < (3, 11) or platform.machine() != "x86_64":
         raise RuntimeError("Dieses Paket benötigt Python ≥ 3.11 und Linux x86_64")
+    result = subprocess.run(
+        ["orca", "--version"], check=True, capture_output=True, text=True, timeout=15
+    )
+    version = orca_version(result.stdout + result.stderr)
+    if not verified_orca(version):
+        raise RuntimeError(
+            f"Nicht geprüfte Systemversion: orca {version or 'unbekannt'} "
+            "(geprüft: 51.x, 52.alpha)"
+        )
     for command, expected in (
-        (["orca", "--version"], "51."),
         (["speech-dispatcher", "--version"], "0.12."),
         (["brltty", "--version"], "6.9.1"),
     ):

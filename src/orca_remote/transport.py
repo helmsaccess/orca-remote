@@ -7,7 +7,7 @@ import os
 import socket
 import stat
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 
 def xrdp_library_path() -> Path:
@@ -25,6 +25,13 @@ class Channel(Protocol):
     def read(self, timeout: float) -> bytes | None: ...
     def write(self, data: bytes) -> None: ...
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class Selectable(Protocol):
+    """Optional for a Channel: a descriptor that is readable when read() has data or EOF."""
+
+    def fileno(self) -> int: ...
 
 
 class XrdpChannel:
@@ -77,6 +84,9 @@ class XrdpChannel:
             raise ConnectionError("XRDP peer disconnected")
         return data
 
+    def fileno(self) -> int:
+        return self.sock.fileno()
+
     def write(self, data: bytes) -> None:
         # WTSVirtualChannelQuery is public API. Duplicating its descriptor permits
         # a real whole-write timeout; libxrdpapi's internal write loop can wait.
@@ -119,6 +129,9 @@ class UnixTestChannel:
         if not data:
             raise ConnectionError("test peer disconnected")
         return data
+
+    def fileno(self) -> int:
+        return self.sock.fileno()
 
     def write(self, data: bytes) -> None:
         self.sock.settimeout(1)

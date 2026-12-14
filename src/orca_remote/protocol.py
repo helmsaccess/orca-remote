@@ -14,7 +14,7 @@ from .wire import (
     LegacyFrame,
     ProtocolError,
     encode,
-    legacy_version,
+    legacy_attribute,
 )
 
 CHANNEL = "NVDA-SPEECH"
@@ -41,9 +41,9 @@ class Decoder:
                 if frame.command == ord("x") and len(frame.payload) == 2:
                     out.append(Message("index", int.from_bytes(frame.payload, "little")))
                     continue
-                version = legacy_version(frame)
-                if version is not None:
-                    out.append(Message("version", version))
+                legacy = legacy_attribute(frame)
+                if legacy is not None:
+                    out.append(Message(*legacy))
             elif isinstance(frame, JsonFrame):
                 out.extend(self._messages(frame.fields))
         return out

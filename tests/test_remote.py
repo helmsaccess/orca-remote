@@ -3,11 +3,13 @@ from __future__ import annotations
 import io
 import json
 import queue
+import socket
 import subprocess
 import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from orca_remote.engine import Engine
 from orca_remote.module import Module
@@ -34,6 +36,24 @@ class DecoderTests(unittest.TestCase):
     def test_legacy_object_payload_never_executed(self):
         payload = b"`supportedSettings`" + b"cos\nsystem\n(S'touch /tmp/SHOULD_NOT_EXIST'\ntR."
         self.assertEqual([], Decoder().feed(b"S@" + len(payload).to_bytes(2, "little") + payload))
+
+    def test_legacy_attribute_request_before_the_client_switched_to_json(self):
+        # rdAccess: "S@" + little-endian size + backtick-quoted ASCII name, empty value.
+        requests = b"".join(
+            b"S@" + len(payload).to_bytes(2, "little") + payload
+            for payload in (b"`timeSinceInput`", b"`protocolVersion`", b"`supportedSettings`")
+        )
+        self.assertEqual(
+            [
+                Message("request", "timeSinceInput"),
+                Message("request", "protocolVersion"),
+                Message("request", "supportedSettings"),
+            ],
+            Decoder().feed(requests),
+        )
+        for payload in (b"`" + b"x" * 65 + b"`", b"`time\xffSinceInput`", b"`timeSinceInput"):
+            with self.subTest(payload=payload), self.assertRaises(ProtocolError):
+                Decoder().feed(b"S@" + len(payload).to_bytes(2, "little") + payload)
 
     def test_rejects_legacy_speech_and_old_client(self):
         for wire in [b"SS\x00\x00", b"S@\x12\x00`protocolVersion`\x01"]:
@@ -230,6 +250,14 @@ class EngineTests(unittest.TestCase):
         self.engine._receive(replacement, Message("index", current, current))
         self.engine._receive(replacement, Message("index", self.engine.end_index, current))
         self.assertEqual(["701 BEGIN", "703 STOP", "701 BEGIN", "702 END"], self.events)
+
+    def test_legacy_framed_request_is_answered_like_a_json_request(self):
+        for message in Decoder().feed(b"S@\x10\x00`timeSinceInput`"):
+            self.engine._receive(self.peer, message)
+        self.assertEqual(
+            [{"type": "attribute_value", "attribute": "timeSinceInput", "value": 0}],
+            self.peer.sent,
+        )
 
     def test_no_unbounded_queue_and_no_index_reuse(self):
         self.send()
@@ -555,6 +583,94 @@ class EngineTests(unittest.TestCase):
         cancels = [msg for msg in self.peer.sent if msg["type"] == "cancel"]
         self.assertTrue(cancels)
         self.assertTrue(all(msg.get("utterance") == speech["utterance"] for msg in cancels))
+
+
+class SocketPeer:
+    """Socket-backed channel like XrdpChannel: exposes fileno() for the worker's select()."""
+
+    def __init__(self):
+        self.sock, self.remote = socket.socketpair()
+        self.remote.settimeout(2)
+        self.buffer = b""
+
+    def fileno(self):
+        return self.sock.fileno()
+
+    def read(self, timeout):
+        self.sock.settimeout(timeout)
+        try:
+            data = self.sock.recv(65536)
+        except TimeoutError:
+            return None
+        if not data:
+            raise ConnectionError
+        return data
+
+    def write(self, data):
+        self.sock.settimeout(1)
+        self.sock.sendall(data)
+
+    def close(self):
+        self.sock.close()
+
+    def next(self, kinds):
+        while True:
+            while b"\n" in self.buffer:
+                line, _, self.buffer = self.buffer.partition(b"\n")
+                message = json.loads(line)
+                if message["type"] in kinds:
+                    return message
+            self.buffer += self.remote.recv(65536)
+
+
+class WakeTests(unittest.TestCase):
+    def test_queued_commands_wake_the_worker_and_are_drained_in_order(self):
+        peer = SocketPeer()
+        self.addCleanup(peer.remote.close)
+        # A pass that long can only send in time when speak()/stop() wake the worker.
+        with patch("orca_remote.engine.TICK", 1.5):
+            engine = Engine(lambda: peer, lambda _event: None, peer_timeout=3600)
+            engine.start()
+            try:
+                peer.remote.sendall(
+                    b"\x11"
+                    + encode("protocol_version", version=2, channel="NVDA-SPEECH")
+                    + encode("attribute_value", attribute="supportedCommands", value=[])
+                    + encode("attribute_value", attribute="speechUtteranceIds", value=True)
+                    + encode("attribute_value", attribute="speechSessionReady", value=True)
+                )
+                self.assertTrue(engine.ready.wait(1))
+                started = time.monotonic()
+                self.assertTrue(engine.speak([Part(text="one")]))
+                first = peer.next(("speak", "cancel"))
+                engine.stop()
+                self.assertTrue(engine.speak([Part(text="two")]))
+                cancel = peer.next(("speak", "cancel"))
+                second = peer.next(("speak", "cancel"))
+                elapsed = time.monotonic() - started
+            finally:
+                engine.stopping.set()
+                peer.remote.sendall(encode("index", index=0, utterance=engine.utterance_id))
+                engine.close()
+        self.assertEqual("speak", first["type"])
+        self.assertEqual({"type": "cancel", "utterance": first["utterance"]}, cancel)
+        self.assertEqual("two", second["sequence"][1])
+        self.assertLess(elapsed, 1)
+        self.assertFalse(engine.thread.is_alive())
+        self.assertIsNone(engine.wake_r)
+        self.assertIsNone(engine.wake_w)
+
+    def test_wake_never_blocks_the_caller_and_is_harmless_after_shutdown(self):
+        engine = Engine(Peer, lambda _event: None)
+        engine.wake_r, engine.wake_w = socket.socketpair()
+        engine.wake_w.setblocking(False)
+        started = time.monotonic()
+        for _ in range(100000):
+            engine._wake()
+        self.assertLess(time.monotonic() - started, 2)
+        engine.wake_r.close()
+        engine.wake_w.close()
+        engine._wake()
 
 
 class ModuleTests(unittest.TestCase):

@@ -6,7 +6,7 @@ import struct
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .wire import ControlFrame, Framer, JsonFrame, LegacyFrame, ProtocolError, legacy_version
+from .wire import ControlFrame, Framer, JsonFrame, LegacyFrame, ProtocolError, legacy_attribute
 
 CHANNEL = "NVDA-BRAILLE"
 MAX_CELLS = 512
@@ -59,9 +59,9 @@ class Decoder:
             if isinstance(frame, ControlFrame):
                 out.append(Message("connected" if frame.connected else "disconnected"))
             elif isinstance(frame, LegacyFrame):
-                version = legacy_version(frame)
-                if version is not None:
-                    out.append(Message("version", version))
+                legacy = legacy_attribute(frame)
+                if legacy is not None:
+                    out.append(Message(*legacy))
             elif isinstance(frame, JsonFrame):
                 message = self._message(frame.fields)
                 if message is not None:

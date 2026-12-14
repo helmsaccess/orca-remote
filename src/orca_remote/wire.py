@@ -55,16 +55,22 @@ class JsonFrame:
 Frame = ControlFrame | LegacyFrame | JsonFrame
 
 
-def legacy_version(frame: LegacyFrame) -> int | None:
+def legacy_attribute(frame: LegacyFrame) -> tuple[Literal["version", "request"], int | str] | None:
+    """Decode the legacy attribute frames a client may send before it switches to JSON."""
     if frame.command != ord("@") or not frame.payload.startswith(b"`"):
         raise ProtocolError("legacy data is not supported")
     key, separator, value = frame.payload[1:].partition(b"`")
     if not separator:
         raise ProtocolError("invalid legacy attribute")
+    if not value:
+        # An empty value is a request. The client asks once and never repeats it.
+        if len(key) > 64 or not key.isascii():
+            raise ProtocolError("invalid legacy attribute")
+        return "request", key.decode("ascii")
     if key == b"protocolVersion":
         if len(value) != 1 or value[0] < 2:
             raise ProtocolError("RDAccess v2 required")
-        return value[0]
+        return "version", value[0]
     # In particular, never unpickle gesture maps, settings or model metadata.
     return None
 

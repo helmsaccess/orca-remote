@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import select
 import threading
 import time
 from collections.abc import Callable
@@ -9,11 +10,13 @@ from subprocess import TimeoutExpired
 
 from .braille_protocol import CHANNEL, Decoder, Input, Message
 from .native_braille import NativeEndpoint
-from .transport import Channel
+from .transport import Channel, Selectable
 from .wire import encode
 
 Geometry = tuple[int, int]
 ServiceTick = Callable[[Geometry | None, bool], bool]
+# Upper bound for one worker pass: service supervision and timers run at this granularity.
+TICK = 0.02
 
 
 class BrailleEngine:
@@ -129,6 +132,14 @@ class BrailleEngine:
         else:
             self.ready.clear()
 
+    def _read(self, channel: Channel, timeout: float) -> bytes | None:
+        if not isinstance(channel, Selectable):
+            return channel.read(timeout)
+        # Cells from the native driver end the wait as well; _tick forwards them.
+        sources = [channel.fileno(), *self.endpoint.descriptors()]
+        readable, _, _ = select.select(sources, [], [], timeout)
+        return channel.read(timeout) if sources[0] in readable else None
+
     def _reset(self) -> None:
         self.ready.clear()
         self.peer_ready.clear()
@@ -163,7 +174,7 @@ class BrailleEngine:
                     opened = time.monotonic()
                     ping_at = report_at = opened
                     while not self.stopping.is_set():
-                        data = channel.read(0.02)
+                        data = self._read(channel, TICK)
                         if data:
                             for message in decoder.feed(data):
                                 self._receive(channel, message)

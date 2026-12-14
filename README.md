@@ -50,9 +50,9 @@ Download `orca-remote-<version>-opensuse-x86_64.run` from the [releases](https:/
 Run it as the desktop user, inside the graphical session, without root rights:
 
 ```sh
-chmod +x orca-remote-0.2.2-opensuse-x86_64.run
-./orca-remote-0.2.2-opensuse-x86_64.run --check
-./orca-remote-0.2.2-opensuse-x86_64.run
+chmod +x orca-remote-0.2.5-opensuse-x86_64.run
+./orca-remote-0.2.5-opensuse-x86_64.run --check
+./orca-remote-0.2.5-opensuse-x86_64.run
 ```
 
 `--check` only checks the requirements.
@@ -72,7 +72,7 @@ To update, run a newer `.run` file the same way.
 To remove Orca Remote:
 
 ```sh
-./orca-remote-0.2.2-opensuse-x86_64.run --uninstall
+./orca-remote-0.2.5-opensuse-x86_64.run --uninstall
 ```
 
 Uninstalling revokes the extension approval, removes the installed files, restores files that existed before and switches Orca profiles that still use Orca Remote back to the saved local voice.

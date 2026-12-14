@@ -57,6 +57,22 @@ class BrailleProtocolTests(unittest.TestCase):
         payload = b"`gestureMap`cos\nsystem\n(S'not executed'\ntR."
         self.assertEqual([], Decoder().feed(b"B@" + len(payload).to_bytes(2, "little") + payload))
 
+    def test_legacy_attribute_request_matches_the_json_request(self):
+        # Sent by rdAccess before it has seen our JSON; it is never repeated.
+        payload = b"`timeSinceInput`"
+        legacy = b"B@" + len(payload).to_bytes(2, "little") + payload
+        self.assertEqual(
+            Decoder().feed(encode("attribute_request", attribute="timeSinceInput")),
+            Decoder().feed(legacy),
+        )
+        self.assertEqual([Message("request", "timeSinceInput")], Decoder().feed(legacy))
+        self.assertEqual(
+            [Message("request", "protocolVersion")], Decoder().feed(b"B@\x11\x00`protocolVersion`")
+        )
+        for payload in (b"`" + b"x" * 65 + b"`", b"`gesture\xffMap`"):
+            with self.subTest(payload=payload), self.assertRaises(ProtocolError):
+                Decoder().feed(b"B@" + len(payload).to_bytes(2, "little") + payload)
+
     def test_channels_cannot_cross(self):
         for decoder, channel, legacy in (
             (Decoder(), "NVDA-SPEECH", b"S@\x00\x00"),

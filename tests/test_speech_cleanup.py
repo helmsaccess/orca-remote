@@ -183,7 +183,8 @@ class SpeechCleanupTests(unittest.TestCase):
             armed = True
             first.incoming.put(b"\x13")
             self.assertTrue(first.closed.wait(2))
-            self.assertEqual(["cancel", "ack", "close"], first.trace)
+            # rd_pipe reported the client gone: CANCEL is still queued, its ack is not awaited.
+            self.assertEqual(["cancel", "close"], first.trace)
             self.assertEqual(["701 BEGIN", "703 STOP"], events)
             self.wait(lambda: len(snapshots) == 2)
             self.assertEqual(
@@ -209,6 +210,36 @@ class SpeechCleanupTests(unittest.TestCase):
             engine.close()
         self.assertFalse(engine.thread.is_alive())
         self.assertTrue(second.closed.is_set())
+
+    def abandon(self, failure):
+        peer = CleanupSpeechPeer()
+        engine = Engine(lambda: peer, lambda _event: None)
+        peer.negotiate()
+        engine.start()
+        try:
+            self.assertTrue(engine.ready.wait(2))
+            self.assertTrue(engine.speak([Part(text="fixed abandoned request")]))
+            self.wait(lambda: any(msg["type"] == "speak" for msg in peer.sent))
+            if callable(failure):
+                peer.read = failure
+            else:
+                peer.incoming.put(failure)
+            self.assertTrue(peer.closed.wait(2))
+            return list(peer.trace)
+        finally:
+            engine.close()
+
+    def test_cancel_ack_is_awaited_unless_the_peer_is_known_to_be_gone(self):
+        def lost(timeout):
+            raise ConnectionError("controlled end of stream")
+
+        for name, failure, trace in (
+            ("protocol error", b'{"type":"unsupported"}\n', ["cancel", "ack", "close"]),
+            ("rd_pipe XOFF", b"\x13", ["cancel", "close"]),
+            ("end of stream", lost, ["cancel", "close"]),
+        ):
+            with self.subTest(cause=name):
+                self.assertEqual(trace, self.abandon(failure))
 
 
 if __name__ == "__main__":

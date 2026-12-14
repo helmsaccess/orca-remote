@@ -1,4 +1,4 @@
-"""Official Orca 51 extension for automatic NVDA speech and native braille."""
+"""Official Orca extension for automatic NVDA speech and native braille."""
 
 from __future__ import annotations
 
