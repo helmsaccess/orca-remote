@@ -25,7 +25,7 @@ def unpack(data: bytes, target: Path) -> Path:
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         entries = archive.infolist()
         names = [entry.filename for entry in entries]
-        if len(entries) > 512 or len(set(names)) != len(names):
+        if len(entries) > 1024 or len(set(names)) != len(names):
             raise ValueError("Ungültige Paketdateiliste")
         if sum(entry.file_size for entry in entries) > MAX_TOTAL:
             raise ValueError("Installationspaket zu groß")
@@ -55,6 +55,8 @@ def unpack(data: bytes, target: Path) -> Path:
     package = target / "orca_remote_control"
     if not (package / "_backend/orca_remote/user_install.py").is_file():
         raise ValueError("Installer fehlt im Paket")
+    if not (target / "orca_remote_session/__init__.py").is_file():
+        raise ValueError("Sitzungspaket fehlt im Paket")
     return package
 
 

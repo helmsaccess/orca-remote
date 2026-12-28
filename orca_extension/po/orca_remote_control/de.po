@@ -1,0 +1,162 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: orca_remote_control\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-28 13:01+0100\n"
+"PO-Revision-Date: 2026-12-21 00:00+0000\n"
+"Last-Translator: Orca Remote contributors\n"
+"Language-Team: German\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: orca_extension/orca_remote_control.py
+msgid "Orca Remote"
+msgstr "Orca Remote"
+
+#: orca_extension/orca_remote_control.py
+msgid "Speak and show braille on the computer that connects to this one by remote desktop."
+msgstr "Sprache und Braille auf dem Computer ausgeben, der sich per Remotedesktop mit diesem verbindet."
+
+#: orca_extension/orca_remote_control.py
+#, python-brace-format
+msgid "Speech and braille go to the screen reader of a computer that connects to this computer by remote desktop: NVDA with the RD Access Orca Mod add-on {addon} on Windows, or Orca with Orca Remote {version} on Linux. Update both sides together."
+msgstr "Sprache und Braille gehen an den Bildschirmleser eines Computers, der sich per Remotedesktop mit diesem Computer verbindet: NVDA mit der Erweiterung RD Access Orca Mod {addon} unter Windows oder Orca mit Orca Remote {version} unter Linux. Aktualisieren Sie beide Seiten gemeinsam."
+
+#: orca_extension/orca_remote_control.py
+msgid "Use the speech of the connected computer automatically"
+msgstr "Sprachausgabe des verbundenen Computers automatisch verwenden"
+
+#: orca_extension/orca_remote_control.py
+msgid "Use the braille display of the connected computer automatically"
+msgstr "Braillezeile des verbundenen Computers automatisch verwenden"
+
+#: orca_extension/orca_remote_control.py
+msgid "Announce connection changes"
+msgstr "Verbindungsänderungen ansagen"
+
+#: orca_extension/orca_remote_control.py
+msgid "Use the speech of the connected computer"
+msgstr "Sprachausgabe des verbundenen Computers verwenden"
+
+#: orca_extension/orca_remote_control.py
+msgid "Return to local speech"
+msgstr "Zur lokalen Sprachausgabe wechseln"
+
+#: orca_extension/orca_remote_control.py
+msgid "Turn the braille display of the connected computer on or off"
+msgstr "Braillezeile des verbundenen Computers ein- oder ausschalten"
+
+#: orca_extension/orca_remote_control.py
+msgid "Report speech and braille of the connected computer"
+msgstr "Sprache und Braille des verbundenen Computers ansagen"
+
+#: orca_extension/orca_remote_control.py
+msgid "The global voice set of this computer is not used in the session."
+msgstr "Der globale Stimmensatz dieses Computers wird in der Sitzung nicht übernommen."
+
+#: orca_extension/orca_remote_control.py
+msgid "Languages with their own voice set now sound different."
+msgstr "Sprachen mit eigenem Stimmensatz klingen jetzt anders."
+
+#: orca_extension/orca_remote_control.py
+msgid "Speech of the connected computer is in use."
+msgstr "Sprachausgabe des verbundenen Computers wird verwendet."
+
+#: orca_extension/orca_remote_control.py
+msgid "Using local speech."
+msgstr "Lokale Sprachausgabe wird verwendet."
+
+#: orca_extension/orca_remote_control.py
+msgid "Braille display of the connected computer connected."
+msgstr "Braillezeile des verbundenen Computers verbunden."
+
+#: orca_extension/orca_remote_control.py
+msgid "Braille display of the connected computer disconnected."
+msgstr "Braillezeile des verbundenen Computers getrennt."
+
+#: orca_extension/orca_remote_control.py
+msgid "The connected computer is not ready to speak. Local speech remains active."
+msgstr "Der verbundene Computer ist noch nicht sprechbereit. Die lokale Sprachausgabe bleibt aktiv."
+
+#: orca_extension/orca_remote_control.py
+msgid "Could not switch to local speech. Check Orca speech settings."
+msgstr "Wechsel zur lokalen Sprachausgabe fehlgeschlagen. Prüfen Sie die Spracheinstellungen von Orca."
+
+#: orca_extension/orca_remote_control.py
+msgid "Braille display of the connected computer turned on."
+msgstr "Braillezeile des verbundenen Computers eingeschaltet."
+
+#: orca_extension/orca_remote_control.py
+msgid "Braille display of the connected computer turned off."
+msgstr "Braillezeile des verbundenen Computers ausgeschaltet."
+
+#: orca_extension/orca_remote_control.py
+#, python-brace-format
+msgid "Rate: {offset} compared with the connected computer."
+msgstr "Geschwindigkeit: {offset} zum verbundenen Computer."
+
+#: orca_extension/orca_remote_control.py
+#, python-brace-format
+msgid "Pitch: {offset} compared with the connected computer."
+msgstr "Stimmhöhe: {offset} zum verbundenen Computer."
+
+#: orca_extension/orca_remote_control.py
+#, python-brace-format
+msgid "Intonation: {offset} compared with the connected computer."
+msgstr "Betonung: {offset} zum verbundenen Computer."
+
+#: orca_extension/orca_remote_control.py
+#, python-brace-format
+msgid "Volume: {offset} compared with the connected computer."
+msgstr "Lautstärke: {offset} zum verbundenen Computer."
+
+#: orca_extension/orca_remote_control.py
+#, python-brace-format
+msgid "plus {number}"
+msgstr "plus {number}"
+
+#: orca_extension/orca_remote_control.py
+#, python-brace-format
+msgid "minus {number}"
+msgstr "minus {number}"
+
+#: orca_extension/orca_remote_control.py
+#, python-brace-format
+msgid "The voice set {language} contains a voice for another language."
+msgstr "Der Stimmensatz {language} enthält eine Stimme für eine andere Sprache."
+
+#: orca_extension/orca_remote_control.py
+msgid "Speech: connected computer."
+msgstr "Sprache: verbundener Computer."
+
+#: orca_extension/orca_remote_control.py
+msgid "Speech: local."
+msgstr "Sprache: lokal."
+
+#: orca_extension/orca_remote_control.py
+msgid "Speech status unavailable."
+msgstr "Sprachstatus nicht verfügbar."
+
+#: orca_extension/orca_remote_control.py
+msgid "Local braille could not be restored yet. Retrying."
+msgstr "Die lokale Brailleausgabe konnte noch nicht wiederhergestellt werden. Ein neuer Versuch folgt."
+
+#: orca_extension/orca_remote_control.py
+#, python-brace-format
+msgid "Braille: connected computer, {cells} cells."
+msgstr "Braille: verbundener Computer, {cells} Zellen."
+
+#: orca_extension/orca_remote_control.py
+msgid "The braille display of the connected computer is turned off."
+msgstr "Die Braillezeile des verbundenen Computers ist ausgeschaltet."
+
+#: orca_extension/orca_remote_control.py
+msgid "The braille display of the connected computer could not be used. Check the installation."
+msgstr "Die Braillezeile des verbundenen Computers konnte nicht verwendet werden. Prüfen Sie die Installation."
+
+#: orca_extension/orca_remote_control.py
+msgid "Waiting for the braille display of the connected computer."
+msgstr "Warte auf die Braillezeile des verbundenen Computers."

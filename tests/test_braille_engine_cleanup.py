@@ -15,6 +15,8 @@ from orca_remote.braille_engine import BrailleEngine
 from orca_remote.native_braille import NativeEndpoint
 from orca_remote.wire import encode
 
+HELLO = encode("protocol_version", version=4, channel="NVDA-BRAILLE", software="NVDA test 1")
+
 
 class CleanupPeer:
     def __init__(self, fail_close=False):
@@ -40,9 +42,8 @@ class CleanupPeer:
     def negotiate(self):
         self.input.put(
             b"\x11"
-            + encode("protocol_version", version=2, channel="NVDA-BRAILLE")
-            + encode("attribute_value", attribute="orcaBrailleInput", value=True)
-            + encode("attribute_value", attribute="orcaBrailleDimensions", value=[40, 1])
+            + HELLO
+            + encode("attribute_value", attribute="displayDimensions", value=[40, 1])
         )
 
 
@@ -78,7 +79,7 @@ class BrailleEngineCleanupTests(unittest.TestCase):
                 engine = BrailleEngine(
                     lambda: CleanupPeer(), endpoint, service=service, status=status
                 )
-                engine.version_seen = engine.capable = engine.requested = engine.peer_seen = True
+                engine.version_seen = engine.peer_seen = True
                 engine.dimensions = engine.geometry = (40, 1)
                 engine.last_cells = bytes(40)
                 engine.last_reply = 123.0
@@ -91,7 +92,7 @@ class BrailleEngineCleanupTests(unittest.TestCase):
                     self.assertFalse(engine.peer_ready.is_set())
                     self.assertIsNone(engine.geometry)
                     self.assertIsNone(engine.last_cells)
-                    self.assertFalse(engine.requested)
+                    self.assertFalse(engine.version_seen)
                     self.assertFalse(engine.peer_seen)
                     self.assertEqual(0.0, engine.last_reply)
                     observed.append(("endpoint",))
@@ -160,7 +161,7 @@ class BrailleEngineCleanupTests(unittest.TestCase):
                     (
                         engine.negotiated,
                         engine.geometry,
-                        engine.requested,
+                        engine.version_seen,
                         engine.ready.is_set(),
                         engine.peer_ready.is_set(),
                     )
@@ -190,15 +191,15 @@ class BrailleEngineCleanupTests(unittest.TestCase):
                 self.assertEqual(["service", "status"], cleanup)
                 self.assertEqual((False, None, False, False, False), snapshots[1])
                 self.assertTrue(engine.thread.is_alive())
-                # Old readiness cannot make dimensions/input alone a fresh negotiation.
-                second.input.put(
-                    encode("attribute_value", attribute="orcaBrailleDimensions", value=[40, 1])
-                    + encode("braille_input", action="route", argument=7)
-                )
-                self.wait(lambda: engine.dimensions == (40, 1))
+                # Old readiness cannot make the hello alone a fresh negotiation.
+                second.input.put(b"\x11" + HELLO)
+                self.wait(lambda: engine.version_seen)
+                self.assertIsNone(engine.dimensions)
                 self.assertFalse(engine.ready.is_set())
                 self.assertFalse(endpoint.path.exists())
-                second.negotiate()
+                second.input.put(
+                    encode("attribute_value", attribute="displayDimensions", value=[40, 1])
+                )
                 self.assertTrue(engine.peer_ready.wait(2))
                 replacement = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 replacement.settimeout(2)

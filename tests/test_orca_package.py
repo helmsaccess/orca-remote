@@ -49,6 +49,72 @@ class OrcaPackageCompatibilityTests(unittest.TestCase):
                         sys.modules.pop(loaded)
 
 
+class SessionPackageTests(unittest.TestCase):
+    def builder(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location(
+            "orca_package_builder", root / "tools/build-extension.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return root, module
+
+    def test_session_modules_import_without_synthetic_parent_package(self):
+        root, builder = self.builder()
+        template = ast.parse((root / "orca_extension/orca_remote_session.py").read_text())
+        imports = [
+            node for node in template.body if isinstance(node, ast.ImportFrom) and node.level
+        ]
+        self.assertTrue(imports)
+        name = "orca_user_extension.session_package_contract_test"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            builder.copy_session_modules(root / "src/orca_remote", target)
+            self.assertEqual(
+                set(builder.SESSION_MODULES), {path.name for path in target.glob("*.py")}
+            )
+            module = types.ModuleType(name)
+            module.__path__ = [directory]
+            module.__package__ = name
+            sys.modules[name] = module
+            try:
+                exec(  # noqa: S102 - only parsed relative imports from this trusted source template
+                    compile(
+                        ast.Module(body=imports, type_ignores=[]), "Orca package imports", "exec"
+                    ),
+                    module.__dict__,
+                )
+                self.assertEqual("session.json", module.SESSION_INFO)
+                self.assertIn("logon_failed", module.MESSAGES)
+                # The dialog imports its sibling connections module relatively.
+                importlib.import_module(name + ".connection_dialog")
+            finally:
+                for loaded in tuple(sys.modules):
+                    if loaded == name or loaded.startswith(name + "."):
+                        sys.modules.pop(loaded)
+
+    def test_session_host_runs_from_the_installed_backend(self):
+        root, builder = self.builder()
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            builder.copy_backend(root / "src/orca_remote", stage)
+            builder.copy_session_modules(root / "src/orca_remote", stage)
+            self.assertTrue((stage / "_backend/orca_remote/session_host.py").is_file())
+            self.assertTrue((stage / "session_keys.py").is_file())
+            # The flat modules import each other relative to the extension package.
+            package = types.ModuleType("flat_session")
+            package.__path__ = [str(stage)]
+            sys.modules["flat_session"] = package
+            self.addCleanup(sys.modules.pop, "flat_session", None)
+            for name in ("session_keys", "session_errors", "connections"):
+                self.addCleanup(sys.modules.pop, f"flat_session.{name}", None)
+            flat = importlib.import_module("flat_session.connections")
+            self.assertEqual((stage / "_backend").resolve(), flat.backend_root())
+        from orca_remote import connections
+
+        self.assertEqual((root / "src").resolve(), connections.backend_root())
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -75,7 +141,9 @@ class DisabledBrailleRecoveryTests(unittest.TestCase):
         routing.pending_restore = True
         extension = types.SimpleNamespace(
             settings=types.SimpleNamespace(get=lambda *args, **kwargs: False),
-            controller=controller, _braille=routing, _stop_backend=lambda: None,
+            controller=controller, _braille=routing, _stop_backend=lambda: None, _runtime=None,
+            _explain_stored_values=lambda: None, _publish_stored_values=lambda: None,
+            _refresh_voices=lambda _output: None,
         )
         namespace["report_status"](extension)
         self.assertIn("Local braille could not be restored yet. Retrying.", messages[-1])
@@ -84,4 +152,4 @@ class DisabledBrailleRecoveryTests(unittest.TestCase):
         self.assertIsNone(routing.pending_restore)
         self.assertFalse(routing.automatic)
         namespace["report_status"](extension)
-        self.assertIn("Remote braille is disabled.", messages[-1])
+        self.assertIn("The braille display of the connected computer is turned off.", messages[-1])

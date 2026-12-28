@@ -1,0 +1,59 @@
+{
+  "percent": [[-100, 0], [-99, 1], [-98, 1], [-6, 47], [-1, 50], [0, 50], [1, 51], [50, 75], [99, 100], [100, 100]],
+  "ssip": [[0, -100], [40, -20], [47, -6], [50, 0], [75, 50], [100, 100]],
+  "heard": [
+    {"local": 75, "offsets": [], "result": 75},
+    {"local": 75, "offsets": [10], "result": 85},
+    {"local": 73, "offsets": [-10], "result": 63},
+    {"local": 40, "offsets": [-50, 30], "result": 20},
+    {"local": 40, "offsets": [30, 40], "result": 100},
+    {"local": 95, "offsets": [10, -10], "result": 95},
+    {"local": 10, "offsets": [-30], "result": 0}
+  ],
+  "host_offsets": [
+    {"name": "as saved in the global set", "sent": -6, "saved": -6, "by": 0},
+    {"name": "two presses of faster", "sent": 14, "saved": -6, "by": 10},
+    {"name": "voice set at 37", "sent": -26, "saved": -6, "by": -10},
+    {"name": "voice set at 45", "sent": -10, "saved": -6, "by": -2},
+    {"name": "voice set at 46", "sent": -8, "saved": -6, "by": -1},
+    {"name": "voice set at 48", "sent": -4, "saved": -6, "by": 1},
+    {"name": "voice set at 49", "sent": -2, "saved": -6, "by": 2},
+    {"name": "voice set 47, global saved as 60", "sent": -6, "saved": 20, "by": -13},
+    {"name": "raised capitals", "sent": 60, "saved": 0, "by": 30},
+    {"name": "whole range", "sent": 100, "saved": -100, "by": 100}
+  ],
+  "languages": [
+    {"wanted": "de", "known": ["en-US", "de"], "used": "de"},
+    {"wanted": "DE-de", "known": ["de-DE"], "used": "de-DE"},
+    {"wanted": "en-US", "known": ["en-GB", "en-US"], "used": "en-US"},
+    {"wanted": "en", "known": ["en-029", "en-GB", "en-US"], "used": "en"},
+    {"wanted": "en-AU", "known": ["en-GB", "en-US"], "used": "en"},
+    {"wanted": "de-AT", "known": ["de"], "used": "de"},
+    {"wanted": "de", "known": ["en-US", "de-DE"], "used": "de-DE"},
+    {"wanted": "fr", "known": ["de", "en"], "used": null},
+    {"wanted": "e", "known": ["en"], "used": null},
+    {"wanted": "de", "known": [], "used": null}
+  ],
+  "voice_choice": {
+    "voices": [["Anna", "de-DE"], ["Markus", "de-DE"], ["Samantha", "en-US"], ["Tom", "en-US"], ["Audrey", "fr-FR"], ["Nameless", null]],
+    "cases": [
+      {"name": "global voice without a name", "primary": {"language": "de", "rate": 75}, "lang": "de", "used": ["de-DE", null, 75]},
+      {"name": "text without language", "primary": {"language": "de", "rate": 75}, "sets": {"en": {"language": "en", "voice": "Tom", "rate": 73}}, "lang": null, "used": ["de-DE", null, 75]},
+      {"name": "voice set of the language", "primary": {"language": "de", "rate": 75}, "sets": {"en": {"language": "en", "voice": "Tom", "rate": 73}}, "lang": "en", "used": ["en-US", "Tom", 73]},
+      {"name": "voice set for a text with a region", "primary": {"language": "de", "rate": 75}, "sets": {"en": {"language": "en", "voice": "Tom", "rate": 73}}, "lang": "en-GB", "used": ["en-US", "Tom", 73]},
+      {"name": "voice of the host, values of the voice set", "primary": {"language": "de", "rate": 75}, "sets": {"en": {"language": "en", "voice": "Tom", "rate": 73}}, "lang": "en-US", "voice": "Samantha", "used": ["en-US", "Samantha", 73]},
+      {"name": "voice of the host does not speak the language", "primary": {"language": "de", "rate": 75}, "lang": "de", "voice": "Samantha", "used": ["de-DE", null, 75]},
+      {"name": "voice of the host is unknown", "primary": {"language": "de", "voice": "Markus", "rate": 75}, "lang": "de", "voice": "Petra", "used": ["de-DE", "Markus", 75]},
+      {"name": "global voice speaks its language", "primary": {"language": "de", "voice": "Markus", "rate": 75}, "lang": "de", "used": ["de-DE", "Markus", 75]},
+      {"name": "global voice does not speak the language", "primary": {"language": "de", "voice": "Markus", "rate": 75}, "lang": "en", "used": ["en-US", null, 75]},
+      {"name": "the synthesizer has not got the language", "primary": {"language": "de", "voice": "Markus", "rate": 75}, "lang": "ja", "used": ["de-DE", "Markus", 75]},
+      {"name": "the synthesizer has not got the language, no name", "primary": {"language": "de", "rate": 75}, "lang": "ja", "used": ["de-DE", null, 75]},
+      {"name": "voice set chosen by hand holds for all text", "primary": {"language": "de", "rate": 75}, "sets": {"en": {"language": "en", "voice": "Tom", "rate": 73}}, "chosen": "en", "lang": "de", "used": ["en-US", "Tom", 73]},
+      {"name": "voice set chosen by hand, text without language", "primary": {"language": "de", "rate": 75}, "sets": {"en": {"language": "en", "voice": "Tom", "rate": 73}}, "chosen": "en", "lang": null, "used": ["en-US", "Tom", 73]},
+      {"name": "voice of the host before the set chosen by hand", "primary": {"language": "de", "rate": 75}, "sets": {"en": {"language": "en", "voice": "Tom", "rate": 73}}, "chosen": "en", "lang": "de", "voice": "Anna", "used": ["de-DE", "Anna", 73]},
+      {"name": "voice set with the default voice of the synthesizer", "primary": {"language": "de", "rate": 75}, "sets": {"en": {"language": "en-US", "voice": "espeak-ng default voice", "rate": 73}}, "lang": "en", "used": ["en-US", null, 73]},
+      {"name": "region of the global voice", "primary": {"language": "en-US", "rate": 75}, "lang": "en", "used": ["en-US", null, 75]},
+      {"name": "local voice without a language", "primary": {"language": "de", "voice": "Nameless", "rate": 75}, "lang": "de", "used": ["de", "Nameless", 75]}
+    ]
+  }
+}

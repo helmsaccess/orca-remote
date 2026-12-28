@@ -9,8 +9,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .braille_protocol import MAX_CELLS, MAX_ROWS
 from .runtime import RuntimeStatus
+from .wire import MAX_CELLS, MAX_ROWS
 
 
 @dataclass(frozen=True)

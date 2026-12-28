@@ -8,8 +8,10 @@ from collections.abc import Callable
 from unittest.mock import patch
 
 from orca_remote.engine import Engine
-from orca_remote.protocol import encode
+from orca_remote.host_speech import request
+from orca_remote.runtime import GlobalValues
 from orca_remote.utterance import Part
+from orca_remote.wire import encode
 
 
 class ClockPeer:
@@ -31,34 +33,36 @@ class ClockPeer:
         # The failure/shutdown path must acknowledge cancellation before close.
         self.cancel_ack_reads += 1
         self.engine.stopping.set()
-        cancels = [message for message in self.sent if message["type"] == "cancel"]
-        assert cancels and type(cancels[-1]["utterance"]) is int
-        return encode("index", index=0, utterance=cancels[-1]["utterance"])
+        assert self.sent[-1] == {"type": "cancel"}
+        return encode("done", utterance=self.engine.last_utterance, reason="cancelled")
 
     def close(self) -> None:
         self.closed = True
 
     def heartbeat(self, at: float) -> bytes:
         self.now = at
-        return encode("attribute_value", attribute="speechSessionReady", value=True)
+        return encode("pong")
 
     def negotiate(self) -> bytes:
         return (
-            encode("protocol_version", version=2, channel="NVDA-SPEECH")
-            + encode("attribute_value", attribute="speechUtteranceIds", value=True)
-            + encode("attribute_value", attribute="supportedCommands", value=[])
+            encode("protocol_version", version=4, channel="NVDA-SPEECH", software="NVDA test 1")
+            + encode("output", languages=[], voices=[], features=[])
             + self.heartbeat(0)
         )
 
     def begin(self, parts: list[Part]) -> bytes:
-        assert self.engine.speak(parts)
+        assert self.engine.output is not None
+        assert self.engine.speak(request("SPEAK", parts, {}, self.engine.output, GlobalValues()))
         return self.heartbeat(self.now)
 
-    def index(self, at: float, value: int, *, finish: bool = False) -> bytes:
-        data = self.heartbeat(at) + encode("index", index=value, utterance=self.engine.utterance_id)
-        if finish:
-            self.engine.stopping.set()
-        return data
+    def progress(self, at: float, mark: int) -> bytes:
+        utterance = self.engine.last_utterance
+        return self.heartbeat(at) + encode("progress", utterance=utterance, mark=mark)
+
+    def end(self, at: float) -> bytes:
+        self.engine.stopping.set()
+        utterance = self.engine.last_utterance
+        return self.heartbeat(at) + encode("done", utterance=utterance, reason="end")
 
     def run(self) -> None:
         with patch("orca_remote.engine.time.monotonic", side_effect=lambda: self.now):
@@ -71,9 +75,9 @@ class SpeechLifetimeTests(unittest.TestCase):
         peer.steps = [
             peer.negotiate,
             lambda: peer.begin([Part(text="one unbroken text part")]),
-            lambda: peer.index(1, peer.engine.utterance_id),
+            lambda: peer.progress(1, 1),
             lambda: peer.heartbeat(130),
-            lambda: peer.index(250, peer.engine.end_index, finish=True),
+            lambda: peer.end(250),
         ]
         peer.run()
         self.assertEqual(["701 BEGIN", "702 END"], peer.events)
@@ -82,10 +86,6 @@ class SpeechLifetimeTests(unittest.TestCase):
 
     def test_marked_progress_and_end_can_span_multiple_minutes(self) -> None:
         peer = ClockPeer()
-
-        def mark(name: str, at: float) -> bytes:
-            index = next(index for index, value in peer.engine.active.items() if value == name)
-            return peer.index(at, index)
 
         peer.steps = [
             peer.negotiate,
@@ -98,10 +98,10 @@ class SpeechLifetimeTests(unittest.TestCase):
                     Part(text="last"),
                 ]
             ),
-            lambda: peer.index(1, peer.engine.utterance_id),
-            lambda: mark("one", 110),
-            lambda: mark("two", 220),
-            lambda: peer.index(330, peer.engine.end_index, finish=True),
+            lambda: peer.progress(1, 1),
+            lambda: peer.progress(110, 2),
+            lambda: peer.progress(220, 3),
+            lambda: peer.end(330),
         ]
         peer.run()
         self.assertEqual(
@@ -114,15 +114,16 @@ class SpeechLifetimeTests(unittest.TestCase):
         active = []
 
         def stop() -> bytes:
-            active.append(bool(peer.engine.end_index))
-            self.assertFalse(peer.engine.speak([Part(text="cannot overtake active speech")]))
+            active.append(peer.engine.open is not None)
+            with self.assertRaises(AssertionError):
+                peer.begin([Part(text="cannot overtake active speech")])
             peer.engine.stop()
             return peer.heartbeat(601)
 
         peer.steps = [
             peer.negotiate,
             lambda: peer.begin([Part(text="stalled or long")]),
-            lambda: peer.index(1, peer.engine.utterance_id),
+            lambda: peer.progress(1, 1),
             lambda: peer.heartbeat(600),
             stop,
             lambda: peer.engine.stopping.set() or peer.heartbeat(602),
@@ -137,32 +138,31 @@ class SpeechLifetimeTests(unittest.TestCase):
         old = []
 
         def pause() -> bytes:
-            old.append(peer.engine.utterance_id)
+            old.append(peer.engine.last_utterance)
             peer.engine.stop(paused=True)
             return peer.heartbeat(130)
 
         def resume() -> bytes:
-            self.assertEqual(0, peer.engine.end_index)
+            self.assertIsNone(peer.engine.open)
             return peer.begin(
                 [Part(text="dispatcher replays remaining context"), Part(mark="resumed")]
             )
 
         def resumed_end() -> bytes:
-            mark = next(i for i, name in peer.engine.active.items() if name == "resumed")
             return (
-                peer.index(701, mark)
-                + encode("index", index=0, utterance=old[0])
-                + peer.index(701, peer.engine.end_index, finish=True)
+                peer.progress(701, 2)
+                + encode("done", utterance=old[0], reason="cancelled")
+                + peer.end(701)
             )
 
         peer.steps = [
             peer.negotiate,
             lambda: peer.begin([Part(text="before pause")]),
-            lambda: peer.index(1, peer.engine.utterance_id),
+            lambda: peer.progress(1, 1),
             pause,
             lambda: peer.heartbeat(600),
             resume,
-            lambda: peer.index(700, peer.engine.utterance_id),
+            lambda: peer.progress(700, 1),
             resumed_end,
         ]
         peer.run()
@@ -181,7 +181,7 @@ class SpeechLifetimeTests(unittest.TestCase):
         peer.steps = [
             peer.negotiate,
             lambda: peer.begin([Part(text="before transport loss")]),
-            lambda: peer.index(1, peer.engine.utterance_id),
+            lambda: peer.progress(1, 1),
             lose_peer,
         ]
         peer.run()

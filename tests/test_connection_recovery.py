@@ -52,7 +52,10 @@ class ConnectionRecoveryTests(unittest.TestCase):
             controller=controller,
             _braille=braille,
             _policy=RoutingPolicy(),
-            _runtime=types.SimpleNamespace(ready=lambda: False),
+            _runtime=types.SimpleNamespace(output=lambda: None),
+            _explain_stored_values=lambda: None,
+            _publish_stored_values=lambda: None,
+            _refresh_voices=lambda _output: None,
             _tick_error=False,
             _stop_backend=lambda: None,
         )
@@ -101,5 +104,5 @@ class ConnectionRecoveryTests(unittest.TestCase):
                 )
                 self.assertTrue(namespace["report_status"](extension))
                 self.assertEqual(
-                    ["Speech status unavailable. Remote braille is disabled."], messages
+                    ["Speech status unavailable. The braille display of the connected computer is turned off."], messages
                 )

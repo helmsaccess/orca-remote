@@ -1,0 +1,431 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: orca_remote_session\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-25 16:39+0100\n"
+"PO-Revision-Date: 2026-12-21 00:00+0000\n"
+"Last-Translator: Orca Remote contributors\n"
+"Language-Team: German\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: src/orca_remote/session_errors.py
+msgid "The remote computer refused the logon. Check the user name and password."
+msgstr "Der Remotecomputer hat die Anmeldung abgelehnt. Prüfen Sie Benutzername und Passwort."
+
+#: src/orca_remote/session_errors.py
+msgid "The remote computer needs a user name and password for the logon."
+msgstr "Der Remotecomputer benötigt für die Anmeldung einen Benutzernamen und ein Passwort."
+
+#: src/orca_remote/session_errors.py
+msgid "The remote computer denied access to this account. Ask its administrator."
+msgstr "Der Remotecomputer hat diesem Konto den Zugriff verweigert. Fragen Sie den Administrator."
+
+#: src/orca_remote/session_errors.py
+msgid "The account on the remote computer has expired. Ask its administrator."
+msgstr "Das Konto auf dem Remotecomputer ist abgelaufen. Fragen Sie den Administrator."
+
+#: src/orca_remote/session_errors.py
+msgid "The password for the remote computer has expired. Change it, then connect again."
+msgstr "Das Passwort für den Remotecomputer ist abgelaufen. Ändern Sie es und verbinden Sie sich dann erneut."
+
+#: src/orca_remote/session_errors.py
+msgid "The account on the remote computer is locked. Ask its administrator."
+msgstr "Das Konto auf dem Remotecomputer ist gesperrt. Fragen Sie den Administrator."
+
+#: src/orca_remote/session_errors.py
+msgid "The account on the remote computer is disabled. Ask its administrator."
+msgstr "Das Konto auf dem Remotecomputer ist deaktiviert. Fragen Sie den Administrator."
+
+#: src/orca_remote/session_errors.py
+msgid "This account may not connect to the remote computer. Ask its administrator."
+msgstr "Dieses Konto darf sich nicht mit dem Remotecomputer verbinden. Fragen Sie den Administrator."
+
+#: src/orca_remote/session_errors.py
+msgid "The name of the remote computer was not found. Check the computer name."
+msgstr "Der Name des Remotecomputers wurde nicht gefunden. Prüfen Sie den Computernamen."
+
+#: src/orca_remote/session_errors.py
+msgid "The remote computer cannot be reached. Check the network and that the computer is running."
+msgstr "Der Remotecomputer ist nicht erreichbar. Prüfen Sie das Netzwerk und ob der Computer eingeschaltet ist."
+
+#: src/orca_remote/session_errors.py
+msgid "The logon server of the remote computer's domain cannot be reached."
+msgstr "Der Anmeldeserver der Domäne des Remotecomputers ist nicht erreichbar."
+
+#: src/orca_remote/session_errors.py
+msgid "No secure connection to the remote computer could be established."
+msgstr "Es konnte keine sichere Verbindung zum Remotecomputer hergestellt werden."
+
+#: src/orca_remote/session_errors.py
+msgid "The certificate of the remote computer does not match the saved one. Check the certificate in the connection."
+msgstr "Das Zertifikat des Remotecomputers stimmt nicht mit dem gespeicherten überein. Prüfen Sie das Zertifikat in der Verbindung."
+
+#: src/orca_remote/session_errors.py
+msgid "The connection to the remote computer failed."
+msgstr "Die Verbindung zum Remotecomputer ist fehlgeschlagen."
+
+#: src/orca_remote/session_errors.py
+msgid "The remote computer refused the connection. Another user may be logged on there."
+msgstr "Der Remotecomputer hat die Verbindung abgelehnt. Möglicherweise ist dort ein anderer Benutzer angemeldet."
+
+#: src/orca_remote/session_errors.py
+msgid "The connection to the remote computer was lost."
+msgstr "Die Verbindung zum Remotecomputer wurde unterbrochen."
+
+#: src/orca_remote/session_errors.py
+msgid "The remote computer ended the session."
+msgstr "Der Remotecomputer hat die Remotesitzung beendet."
+
+#: src/orca_remote/session_errors.py
+msgid "The session was logged off or disconnected on the remote computer."
+msgstr "Die Sitzung wurde auf dem Remotecomputer abgemeldet oder getrennt."
+
+#: src/orca_remote/session_errors.py
+msgid "An administrator logged the session off on the remote computer."
+msgstr "Ein Administrator hat die Sitzung auf dem Remotecomputer abgemeldet."
+
+#: src/orca_remote/session_errors.py
+msgid "Another connection took over the session on the remote computer."
+msgstr "Eine andere Verbindung hat die Sitzung auf dem Remotecomputer übernommen."
+
+#: src/orca_remote/session_errors.py
+msgid "The remote computer ended the session because it was idle for too long."
+msgstr "Der Remotecomputer hat die Remotesitzung beendet, weil sie zu lange inaktiv war."
+
+#: src/orca_remote/session_errors.py
+msgid "The remote computer ended the session because its time limit elapsed."
+msgstr "Der Remotecomputer hat die Remotesitzung beendet, weil ihre Zeitbegrenzung abgelaufen ist."
+
+#: src/orca_remote/session_errors.py orca_extension/orca_remote_session.py
+msgid "The remote session has ended."
+msgstr "Die Remotesitzung wurde beendet."
+
+#: src/orca_remote/session_errors.py
+msgid "FreeRDP is not installed on this computer. Install the package freerdp."
+msgstr "FreeRDP ist auf diesem Computer nicht installiert. Installieren Sie das Paket freerdp."
+
+#: src/orca_remote/session_errors.py
+msgid "The Orca Remote add-in for FreeRDP is not installed on this computer. Install the package orca-remote-freerdp."
+msgstr "Das Orca-Remote-Plugin für FreeRDP ist auf diesem Computer nicht installiert. Installieren Sie das Paket orca-remote-freerdp."
+
+#: src/orca_remote/session_errors.py
+msgid "A remote session is already open. End it before starting another one."
+msgstr "Eine Remotesitzung ist bereits geöffnet. Beenden Sie sie, bevor Sie eine weitere starten."
+
+#: src/orca_remote/session_errors.py src/orca_remote/connection_dialog.py
+#: orca_extension/orca_remote_session.py
+msgid "The remote session could not be started."
+msgstr "Die Remotesitzung konnte nicht gestartet werden."
+
+#: src/orca_remote/session_errors.py
+#, python-brace-format
+msgid "The remote computer has {peer}, which does not work with {own} on this computer. Install RD Access Orca Mod {addon} in NVDA there, or {own} for Orca."
+msgstr "Auf dem Remotecomputer ist {peer} installiert; das passt nicht zu {own} auf diesem Computer. Installieren Sie dort RD Access Orca Mod {addon} in NVDA oder {own} für Orca."
+
+#: src/orca_remote/session_errors.py
+#, python-brace-format
+msgid "The remote computer has {peer}, which is newer than {own} on this computer. Update Orca Remote on this computer."
+msgstr "Auf dem Remotecomputer ist {peer} installiert; das ist neuer als {own} auf diesem Computer. Aktualisieren Sie Orca Remote auf diesem Computer."
+
+#: src/orca_remote/session_errors.py
+msgid "The remote computer sent no speech. Either the logon there did not finish, for example after a wrong password, or its screen reader is not running."
+msgstr "Der Remotecomputer hat keine Sprache gesendet. Entweder wurde die Anmeldung dort nicht abgeschlossen, etwa nach einem falschen Passwort, oder sein Bildschirmleser läuft nicht."
+
+#: src/orca_remote/session_errors.py
+#, python-brace-format
+msgid "The remote computer sends no speech yet. Without speech the session ends in {seconds} seconds."
+msgstr "Der Remotecomputer sendet noch keine Sprache. Ohne Sprache endet die Sitzung in {seconds} Sekunden."
+
+#: src/orca_remote/session_errors.py
+msgid "The session keys of Orca do not work in this session. To leave it, press and release the right Control key, then press Alt+Tab."
+msgstr "Die Tastenbefehle von Orca funktionieren in dieser Remotesitzung nicht. Zum Verlassen drücken Sie die rechte Strg-Taste und lassen sie wieder los. Drücken Sie dann Alt+Tab."
+
+#: src/orca_remote/session_errors.py
+msgid "an older add-on"
+msgstr "eine ältere Erweiterung"
+
+#: src/orca_remote/connections.py
+msgid "The name must have 1 to 64 printable characters and no slash."
+msgstr "Der Name muss aus 1 bis 64 druckbaren Zeichen bestehen und darf keinen Schrägstrich enthalten."
+
+#: src/orca_remote/connections.py
+msgid "The computer must be a host name or an IP address."
+msgstr "Der Computer muss ein Hostname oder eine IP-Adresse sein."
+
+#: src/orca_remote/connections.py
+msgid "The port must be between 1 and 65535."
+msgstr "Der Port muss zwischen 1 und 65535 liegen."
+
+#: src/orca_remote/connections.py
+msgid "The user must not contain spaces, colons or slashes."
+msgstr "Der Benutzer darf keine Leerzeichen, Doppelpunkte oder Schrägstriche enthalten."
+
+#: src/orca_remote/connections.py
+msgid "The domain must not contain spaces, colons or slashes."
+msgstr "Die Domäne darf keine Leerzeichen, Doppelpunkte oder Schrägstriche enthalten."
+
+#: src/orca_remote/connections.py
+msgid "The certificate fingerprint has an invalid format."
+msgstr "Der Fingerabdruck des Zertifikats hat ein ungültiges Format."
+
+#: src/orca_remote/connections.py
+msgid "A connection with this name exists already."
+msgstr "Eine Verbindung mit diesem Namen existiert bereits."
+
+#: src/orca_remote/connections.py
+msgid "The computer did not answer like a remote desktop server."
+msgstr "Der Computer hat nicht wie ein Remotedesktop-Server geantwortet."
+
+#: src/orca_remote/connections.py
+msgid "The computer does not offer an encrypted connection."
+msgstr "Der Computer bietet keine verschlüsselte Verbindung an."
+
+#: src/orca_remote/connections.py
+msgid "The computer refused the connection."
+msgstr "Der Computer hat die Verbindung abgelehnt."
+
+#: src/orca_remote/connections.py
+msgid "The computer sent an unexpected answer."
+msgstr "Der Computer hat eine unerwartete Antwort gesendet."
+
+#: src/orca_remote/connections.py
+msgid "The computer closed the connection."
+msgstr "Der Computer hat die Verbindung geschlossen."
+
+#: src/orca_remote/connections.py
+msgid "The computer cannot be reached."
+msgstr "Der Computer ist nicht erreichbar."
+
+#: src/orca_remote/connections.py
+msgid "The computer presented no certificate."
+msgstr "Der Computer hat kein Zertifikat vorgelegt."
+
+#: src/orca_remote/connections.py
+msgid "The password could not be stored."
+msgstr "Das Passwort konnte nicht gespeichert werden."
+
+#: src/orca_remote/connections.py
+msgid "The password must not contain a line break."
+msgstr "Das Passwort darf keinen Zeilenumbruch enthalten."
+
+#: src/orca_remote/connection_dialog.py
+msgid "Remote connections"
+msgstr "Remoteverbindungen"
+
+#: src/orca_remote/connection_dialog.py
+msgid "Connections"
+msgstr "Verbindungen"
+
+#: src/orca_remote/connection_dialog.py
+msgid "Name"
+msgstr "Name"
+
+#: src/orca_remote/connection_dialog.py
+msgid "Computer"
+msgstr "Computer"
+
+#: src/orca_remote/connection_dialog.py
+msgid "User"
+msgstr "Benutzer"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Connect"
+msgstr "_Verbinden"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Add"
+msgstr "_Hinzufügen"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Edit"
+msgstr "_Bearbeiten"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Delete"
+msgstr "_Löschen"
+
+#: src/orca_remote/connection_dialog.py
+msgid "C_lose"
+msgstr "S_chließen"
+
+#: src/orca_remote/connection_dialog.py
+#, python-format
+msgid "Delete the connection \"%s\"?"
+msgstr "Die Verbindung „%s“ löschen?"
+
+#: src/orca_remote/connection_dialog.py
+msgid "The connections could not be saved."
+msgstr "Die Verbindungen konnten nicht gespeichert werden."
+
+#: src/orca_remote/connection_dialog.py
+msgid "The certificate of this computer is not confirmed yet. Choose Edit, then Check certificate."
+msgstr "Das Zertifikat dieses Computers ist noch nicht bestätigt. Wählen Sie Bearbeiten und dann Zertifikat prüfen."
+
+#: src/orca_remote/connection_dialog.py
+msgid "Password"
+msgstr "Passwort"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Cancel"
+msgstr "_Abbrechen"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_OK"
+msgstr "_OK"
+
+#: src/orca_remote/connection_dialog.py
+#, python-format
+msgid "_Password for %s"
+msgstr "_Passwort für %s"
+
+#: src/orca_remote/connection_dialog.py
+msgid "Edit connection"
+msgstr "Verbindung bearbeiten"
+
+#: src/orca_remote/connection_dialog.py
+msgid "Add connection"
+msgstr "Verbindung hinzufügen"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Name"
+msgstr "_Name"
+
+#: src/orca_remote/connection_dialog.py
+msgid "Co_mputer"
+msgstr "_Computer"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Port"
+msgstr "_Port"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_User"
+msgstr "_Benutzer"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Domain"
+msgstr "_Domäne"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Start in a window"
+msgstr "In einem Fenster _starten"
+
+#: src/orca_remote/connection_dialog.py
+msgid "Pass_word"
+msgstr "Pass_wort"
+
+#: src/orca_remote/connection_dialog.py
+msgid "_Remember password"
+msgstr "Passwort _merken"
+
+#: src/orca_remote/connection_dialog.py
+msgid "Certificate _fingerprint"
+msgstr "Zertifikats-_Fingerabdruck"
+
+#: src/orca_remote/connection_dialog.py
+msgid "Check cer_tificate"
+msgstr "Zer_tifikat prüfen"
+
+#: src/orca_remote/connection_dialog.py
+#, python-format
+msgid "Accept this certificate fingerprint for %s?"
+msgstr "Diesen Zertifikats-Fingerabdruck für %s akzeptieren?"
+
+#: orca_extension/orca_remote_session.py
+msgid "Orca Remote: this version of Orca cannot open remote sessions. Install the Orca version named in the Orca Remote installation guide. Connections from other computers to this one are not affected."
+msgstr "Orca Remote: Diese Orca-Version kann keine Remotesitzungen öffnen. Installieren Sie die in der Installationsanleitung von Orca Remote genannte Orca-Version. Verbindungen von anderen Computern zu diesem Computer sind nicht betroffen."
+
+#: orca_extension/orca_remote_session.py
+msgid "Orca Remote connections"
+msgstr "Orca-Remote-Verbindungen"
+
+#: orca_extension/orca_remote_session.py
+msgid "Connect to remote computers and use their screen reader through Orca."
+msgstr "Mit Remotecomputern verbinden und deren Bildschirmleser über Orca verwenden."
+
+#: orca_extension/orca_remote_session.py
+msgid "Open the list of remote connections"
+msgstr "Liste der Remoteverbindungen öffnen"
+
+#: orca_extension/orca_remote_session.py
+msgid "Leave the remote session"
+msgstr "Remotesitzung verlassen"
+
+#: orca_extension/orca_remote_session.py
+msgid "Switch the remote session between full screen and a window"
+msgstr "Remotesitzung zwischen Vollbild und Fenster umschalten"
+
+#: orca_extension/orca_remote_session.py
+msgid "Report the state of the remote session"
+msgstr "Zustand der Remotesitzung ansagen"
+
+#: orca_extension/orca_remote_session.py
+msgid "End the remote session"
+msgstr "Remotesitzung beenden"
+
+#: orca_extension/orca_remote_session.py
+#, python-brace-format
+msgid "Open the list of remote connections with Orca+Control+R, or the key set for it in the Orca Remote connections group of the key bindings. The remote computer needs NVDA with the RD Access Orca Mod add-on {addon} on Windows, or Orca with Orca Remote {version} on Linux. This computer needs FreeRDP and the Orca Remote add-in for FreeRDP. Update both sides together."
+msgstr "Öffnen Sie die Liste der Remoteverbindungen mit Orca+Strg+R oder der dafür eingestellten Taste in der Gruppe Orca-Remote-Verbindungen der Tastenbefehle. Der Remotecomputer benötigt NVDA mit der Erweiterung RD Access Orca Mod {addon} unter Windows oder Orca mit Orca Remote {version} unter Linux. Dieser Computer benötigt FreeRDP und das Orca-Remote-Plugin für FreeRDP. Aktualisieren Sie beide Seiten gemeinsam."
+
+#: orca_extension/orca_remote_session.py
+#, python-brace-format
+msgid "{key} ends it."
+msgstr "{key} beendet sie."
+
+#: orca_extension/orca_remote_session.py
+#, python-brace-format
+msgid "Remote session {title}."
+msgstr "Remotesitzung {title}."
+
+#: orca_extension/orca_remote_session.py
+msgid "Remote session."
+msgstr "Remotesitzung."
+
+#: orca_extension/orca_remote_session.py
+#, python-brace-format
+msgid "{key} leaves it."
+msgstr "{key} verlässt sie."
+
+#: orca_extension/orca_remote_session.py
+#, python-brace-format
+msgid "Remote session {title} closed."
+msgstr "Remotesitzung {title} geschlossen."
+
+#: orca_extension/orca_remote_session.py
+msgid "Remote session closed."
+msgstr "Remotesitzung geschlossen."
+
+#: orca_extension/orca_remote_session.py
+#, python-brace-format
+msgid "Remote session {title} has ended."
+msgstr "Remotesitzung {title} beendet."
+
+#: orca_extension/orca_remote_session.py
+msgid "No remote session is open."
+msgstr "Es ist keine Remotesitzung geöffnet."
+
+#: orca_extension/orca_remote_session.py
+#, python-brace-format
+msgid "Remote session {title}"
+msgstr "Remotesitzung {title}"
+
+#: orca_extension/orca_remote_session.py
+msgid "speech connected"
+msgstr "Sprache verbunden"
+
+#: orca_extension/orca_remote_session.py
+msgid "no speech from the remote computer"
+msgstr "keine Sprache vom Remotecomputer"
+
+#: orca_extension/orca_remote_session.py
+msgid "braille connected"
+msgstr "Braille verbunden"
+
+#: orca_extension/orca_remote_session.py
+msgid "no braille"
+msgstr "kein Braille"

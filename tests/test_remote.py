@@ -1,97 +1,73 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import queue
 import socket
 import subprocess
 import sys
-import threading
 import time
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from orca_remote.engine import Engine
+from orca_remote.host_speech import request
 from orca_remote.module import Module
-from orca_remote.protocol import MAX_FRAME, Decoder, Message, ProtocolError, encode
+from orca_remote.runtime import GlobalValues
+from orca_remote.speech_messages import Output, Voice, encode_message, parse_host_message
 from orca_remote.utterance import Part, parse
-from orca_remote.voices import Voice, voice_label
+from orca_remote.wire import (
+    PROTOCOL_VERSION,
+    SPEECH_CHANNEL,
+    ProtocolError,
+    VersionMismatch,
+    encode,
+    parse_hello,
+    software,
+)
+
+HELLO = encode(
+    "protocol_version", version=PROTOCOL_VERSION, channel=SPEECH_CHANNEL, software="NVDA test 1"
+)
+OUTPUT = encode("output", languages=["de"], voices=[], features=[])
+ANNA = Voice("native-id", "Anna", "de-DE")
+TOM = Voice("tom-id", "Tom", "en-US")
+VOICES = Output(("de-DE", "en-US"), (ANNA, TOM), frozenset())
 
 
-class DecoderTests(unittest.TestCase):
-    def test_fragmented_negotiation_without_unpickling(self):
-        payload = b"`protocolVersion`\x02"
-        wire = (
-            b"\x11S@"
-            + len(payload).to_bytes(2, "little")
-            + payload
-            + encode("protocol_version", version=2, channel="NVDA-SPEECH")
-        )
-        decoder = Decoder()
-        results = []
-        for byte in wire:
-            results.extend(decoder.feed(bytes([byte])))
-        self.assertEqual(["connected", "version", "version"], [r.kind for r in results])
-
-    def test_legacy_object_payload_never_executed(self):
-        payload = b"`supportedSettings`" + b"cos\nsystem\n(S'touch /tmp/SHOULD_NOT_EXIST'\ntR."
-        self.assertEqual([], Decoder().feed(b"S@" + len(payload).to_bytes(2, "little") + payload))
-
-    def test_legacy_attribute_request_before_the_client_switched_to_json(self):
-        # rdAccess: "S@" + little-endian size + backtick-quoted ASCII name, empty value.
-        requests = b"".join(
-            b"S@" + len(payload).to_bytes(2, "little") + payload
-            for payload in (b"`timeSinceInput`", b"`protocolVersion`", b"`supportedSettings`")
-        )
-        self.assertEqual(
-            [
-                Message("request", "timeSinceInput"),
-                Message("request", "protocolVersion"),
-                Message("request", "supportedSettings"),
-            ],
-            Decoder().feed(requests),
-        )
-        for payload in (b"`" + b"x" * 65 + b"`", b"`time\xffSinceInput`", b"`timeSinceInput"):
-            with self.subTest(payload=payload), self.assertRaises(ProtocolError):
-                Decoder().feed(b"S@" + len(payload).to_bytes(2, "little") + payload)
-
-    def test_rejects_legacy_speech_and_old_client(self):
-        for wire in [b"SS\x00\x00", b"S@\x12\x00`protocolVersion`\x01"]:
-            with self.subTest(wire=wire), self.assertRaises(ProtocolError):
-                # Real legacy frame size is constructed to avoid incomplete-frame false success.
-                if wire[1:2] == b"@":
-                    payload = b"`protocolVersion`\x01"
-                    wire = b"S@" + len(payload).to_bytes(2, "little") + payload
-                Decoder().feed(wire)
-
-    def test_validation(self):
-        cases = [
-            b'{"type":"index","index":true}\n',
-            b'{"type":"index","index":-1}\n',
-            b'{"type":"index","index":1,"index":2}\n',
-            b'{"type":"wave","fileName":"secret"}\n',
-            b'{"type":"protocol_version","version":2,"channel":"OTHER"}\n',
-            b'{"type":"protocol_version","version":false}\n',
-            b'{"type":"index","index":"\xff"}\n',
-        ]
-        for wire in cases:
-            with self.subTest(wire=wire), self.assertRaises(ProtocolError):
-                Decoder().feed(wire)
-
-    def test_bounded_buffer(self):
-        with self.assertRaises(ProtocolError):
-            Decoder().feed(b"{" + b" " * MAX_FRAME)
-
-    def test_unicode_and_combined_frames(self):
-        frames = Decoder().feed(encode("index", index=17) + b"\x13")
-        self.assertEqual([Message("index", 17), Message("disconnected")], frames)
-        self.assertIn("ä", encode("speak", sequence=["ä"]).decode())
+def wanted(text="Hallo", command="SPEAK", settings=None, output=VOICES, reference=None):
+    parts = parse(text) if command == "SPEAK" else [Part(text=text)]
+    return request(command, parts, settings or {}, output, reference or GlobalValues())
 
 
-class LiveNegotiationRegression(unittest.TestCase):
-    def test_initial_legacy_index_zero_in_same_read_as_version(self):
-        observed = bytes.fromhex("534012006070726f746f636f6c56657273696f6e6002537802000000")
-        self.assertEqual([Message("version", 2), Message("index", 0)], Decoder().feed(observed))
+def wait(condition, seconds=2.0):
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return condition()
+
+
+class HelloTests(unittest.TestCase):
+    def test_version_mismatch_names_both_versions_and_software(self):
+        with self.assertRaises(VersionMismatch) as caught:
+            parse_hello(
+                {"type": "protocol_version", "version": 3, "software": "rdAccess 2.0"},
+                SPEECH_CHANNEL,
+            )
+        text = str(caught.exception)
+        self.assertIsInstance(caught.exception, ProtocolError)
+        self.assertIn("rdAccess 2.0", text)
+        self.assertIn("protocol 3", text)
+        self.assertIn("expects 4", text)
+        self.assertIn(software(), text)
+
+    def test_invalid_software_is_rejected(self):
+        hello = {"type": "protocol_version", "version": 4, "channel": SPEECH_CHANNEL}
+        for name in ("", "x" * 129, "a\nb", 3):
+            with self.subTest(name=name), self.assertRaises(ProtocolError):
+                parse_hello({**hello, "software": name}, SPEECH_CHANNEL)
 
 
 class SsmlTests(unittest.TestCase):
@@ -111,10 +87,91 @@ class SsmlTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ProtocolError):
                 parse(text)
 
-    def test_literal_and_bounds(self):
+    def test_literal(self):
         self.assertEqual([Part(text="2 < 3")], parse("2 < 3"))
-        with self.assertRaises(ProtocolError):
-            parse("x" * 65537)
+
+
+class RequestTests(unittest.TestCase):
+    """What becomes of Speech Dispatcher's settings."""
+
+    def message(self, *args, **kwargs):
+        return wanted(*args, **kwargs).message
+
+    def test_marks_are_numbered_after_the_first_one_of_the_module(self):
+        result = wanted('<speak>Hallo <mark name="a"/>Welt<mark name="b"/></speak>')
+        self.assertEqual(((2, "a"), (3, "b")), result.marks)
+        self.assertEqual([1, 2, 3], [p.number for p in result.message.parts if hasattr(p, "number")])
+
+    def test_values_are_offsets_to_the_saved_global_ones(self):
+        settings = {"rate": "14", "pitch": "0", "pitch_range": "-20", "volume": "100"}
+        by = self.message(settings=settings, reference=GlobalValues(rate=-6)).by
+        self.assertEqual((10, 0, -10, 0), (by.rate, by.pitch, by.range, by.volume))
+
+    def test_without_a_file_the_defaults_of_speech_dispatcher_are_the_measure(self):
+        by = self.message(settings={"rate": "-6", "volume": "60"}).by
+        self.assertEqual((-3, -20), (by.rate, by.volume))
+
+    def test_language_code_is_given_with_a_hyphen_or_not_at_all(self):
+        for language, expected in (
+            ("de_DE", "de-DE"),
+            ("en", "en"),
+            ("NULL", None),
+            ("", None),
+            ("de;x", None),
+        ):
+            with self.subTest(language=language):
+                self.assertEqual(expected, self.message(settings={"language": language}).language)
+
+    def test_voice_is_named_only_for_text_in_its_language(self):
+        for voice, language, expected in (
+            ("Tom", "en", "tom-id"),
+            ("Tom", "en-GB", "tom-id"),
+            ("Tom", "de", None),
+            ("Tom", "NULL", None),
+            ("Standardstimme", "de", None),
+            ("espeak-ng default voice", "de", None),
+            ("NULL", "de", None),
+        ):
+            with self.subTest(voice=voice, language=language):
+                settings = {"synthesis_voice": voice, "language": language}
+                self.assertEqual(expected, self.message(settings=settings).voice)
+
+    def test_punctuation_and_capitals(self):
+        message = self.message(settings={"punctuation_mode": "most", "cap_let_recogn": "spell"})
+        self.assertEqual(("most", "spell"), (message.punctuation, message.capitals))
+        message = self.message(settings={"cap_let_recogn": "none"})
+        self.assertEqual(("none", None), (message.punctuation, message.capitals))
+
+    def test_character_and_key(self):
+        for command, kind in (("CHAR", "character"), ("KEY", "key")):
+            message = self.message(" ", command)
+            self.assertEqual((kind, 1), (message.kind, len(message.parts)))
+        for text in ("a\nb", "", "x" * 129):
+            with self.subTest(text=text), self.assertRaises(ProtocolError):
+                wanted(text, "KEY")
+
+    def test_control_characters_in_a_text_become_spaces(self):
+        (_mark, text) = self.message("a\x07b\tc\nd\x85").parts
+        self.assertEqual("a b\tc\nd ", text.text)
+
+    def test_long_text_is_divided_after_a_space(self):
+        text = "Wörter " * 20000
+        request = wanted(f'<speak>{text}<mark name="a"/>Ende</speak>', settings={"rate": "20"})
+        messages = [request.message, *request.rest]
+        texts = [[p.text for p in m.parts if hasattr(p, "text")] for m in messages]
+        self.assertEqual(text + "Ende", "".join("".join(message) for message in texts))
+        self.assertTrue(all(message[0].endswith("Wörter ") for message in texts))
+        self.assertEqual({10}, {m.by.rate for m in messages})
+        for message in messages:
+            parse_host_message(json.loads(encode_message(replace(message, utterance=1))))
+
+    def test_text_without_spaces_and_many_marks_are_divided_too(self):
+        for text in ("ü" * 100000, '<mark name="a"/>x' * 5000):
+            with self.subTest(text=text[:20]):
+                request = wanted(f"<speak>{text}</speak>")
+                self.assertTrue(request.rest)
+                for message in (request.message, *request.rest):
+                    parse_host_message(json.loads(encode_message(replace(message, utterance=1))))
 
 
 class Peer:
@@ -137,376 +194,91 @@ class Peer:
 
 
 class EngineTests(unittest.TestCase):
+    """The worker thread; the course of an utterance is in test_speech_lifecycle.py."""
+
     def setUp(self):
         self.peer = Peer()
         self.events = []
         self.engine = Engine(lambda: self.peer, self.events.append)
-        self.engine.ready.set()
 
-    def send(self, text="Hallo"):
-        self.assertTrue(self.engine.speak(parse(text)))
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        return self.peer.sent[-1]["sequence"]
+    def types(self, kind):
+        return [message for message in self.peer.sent if message["type"] == kind]
 
-    def test_terminal_events_have_one_begin_even_before_remote_playback(self):
-        # Output module contract: every END/STOP/PAUSE follows BEGIN. A remote
-        # queue may be cancelled before NVDA reaches its first index.
-        for terminal in ("stop", "pause", "disconnect", "peer_cancel", "end"):
-            for playback_started in (False, True):
-                with self.subTest(terminal=terminal, playback_started=playback_started):
-                    self.setUp()
-                    self.engine.correlated = True
-                    sequence = self.send()
-                    utterance = self.engine.utterance_id
-                    indices = [part[1]["index"] for part in sequence if isinstance(part, list)]
-                    if playback_started:
-                        self.engine._receive(self.peer, Message("index", indices[0], utterance))
-                    else:
-                        self.assertEqual([], self.events)
-                    expected = "703 STOP"
-                    if terminal in ("stop", "pause"):
-                        self.engine.stop(paused=terminal == "pause")
-                        expected = "704 PAUSE" if terminal == "pause" else "703 STOP"
-                    elif terminal == "disconnect":
-                        self.engine._disconnect()
-                    else:
-                        index = 0 if terminal == "peer_cancel" else indices[-1]
-                        self.engine._receive(self.peer, Message("index", index, utterance))
-                        expected = "703 STOP" if terminal == "peer_cancel" else "702 END"
-                    self.assertEqual(["701 BEGIN", expected], self.events)
-                    # Terminal state must also reject the old first/last index.
-                    for index in indices:
-                        self.engine._receive(self.peer, Message("index", index, utterance))
-                    self.engine.stop()
-                    self.assertEqual(["701 BEGIN", expected], self.events)
-
-    def test_end_requires_real_known_index(self):
-        seq = self.send('<speak>Hallo<mark name="__spd_id_1"/> Welt</speak>')
-        self.engine._receive(self.peer, Message("index", 99999))
-        self.assertEqual([], self.events)
-        indices = [part[1]["index"] for part in seq if isinstance(part, list)]
-        for index in indices:
-            self.engine._receive(self.peer, Message("index", index))
-        self.assertEqual(["701 BEGIN", "700-__spd_id_1\n700 INDEX MARK", "702 END"], self.events)
-
-    def test_stop_invalidates_delayed_indices(self):
-        self.send()
-        last = self.engine.end_index
-        self.engine.stop()
-        self.engine._receive(self.peer, Message("index", last))
-        self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        self.assertEqual("cancel", self.peer.sent[-1]["type"])
-
-    def test_stop_wins_over_dequeued_unsent_speech(self):
-        self.assertTrue(self.engine.speak([Part(text="old")]))
-        dequeued = self.engine.commands.get_nowait()
-        self.engine.stop()
-        self.engine._send(self.peer, dequeued)
-        self.assertEqual([], self.peer.sent)
-        self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
-
-    def test_pause_is_distinct_from_success(self):
-        self.send()
-        self.engine.stop(paused=True)
-        self.assertEqual(["701 BEGIN", "704 PAUSE"], self.events)
-
-    def test_disconnect_and_unsolicited_cancel(self):
-        self.send()
-        self.engine._receive(self.peer, Message("index", 0))
-        self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
-        self.send()
-        self.engine._disconnect()
-        self.assertEqual(["701 BEGIN", "703 STOP", "701 BEGIN", "703 STOP"], self.events)
-        self.assertFalse(self.engine.speak([Part(text="offline")]))
-
-    def test_disconnect_during_speech_then_reconnect_rejects_old_completion(self):
-        self.engine.correlated = True
-        self.send()
-        old_id = self.engine.utterance_id
-        old_end = self.engine.end_index
-        self.engine._receive(self.peer, Message("index", old_id, old_id))
-        self.assertEqual(["701 BEGIN"], self.events)
-        self.engine._disconnect()
-        self.engine._disconnect()
-        self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
-        self.assertFalse(self.engine.speak([Part(text="offline")]))
-
-        replacement = Peer()
-        for message in (
-            Message("version", 2), Message("commands", ()),
-            Message("correlation", True), Message("session_ready", True),
-        ):
-            self.engine._receive(replacement, message)
-        self.assertTrue(self.engine.ready.is_set())
-        self.assertTrue(self.engine.speak([Part(text="after reconnect")]))
-        self.engine._send(replacement, self.engine.commands.get_nowait())
-        current = self.engine.utterance_id
-        self.assertNotEqual(old_id, current)
-        for message in (Message("index", old_end, old_id), Message("index", 0, old_id)):
-            self.engine._receive(replacement, message)
-        self.assertEqual(current, self.engine.utterance_id)
-        self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
-        self.engine._receive(replacement, Message("index", current, current))
-        self.engine._receive(replacement, Message("index", self.engine.end_index, current))
-        self.assertEqual(["701 BEGIN", "703 STOP", "701 BEGIN", "702 END"], self.events)
-
-    def test_legacy_framed_request_is_answered_like_a_json_request(self):
-        for message in Decoder().feed(b"S@\x10\x00`timeSinceInput`"):
-            self.engine._receive(self.peer, message)
-        self.assertEqual(
-            [{"type": "attribute_value", "attribute": "timeSinceInput", "value": 0}],
-            self.peer.sent,
-        )
-
-    def test_no_unbounded_queue_and_no_index_reuse(self):
-        self.send()
-        old = self.engine.end_index
-        self.assertFalse(self.engine.speak([Part(text="busy")]))
-        self.engine._receive(self.peer, Message("index", old))
-        self.send()
-        self.assertGreater(self.engine.end_index, old)
-
-    def test_punctuation_only_sent_after_explicit_capability(self):
-        self.send()
-        self.assertNotIn("orcaPunctuation", self.peer.sent[-1])
-        self.engine._clear()
-        self.engine._receive(self.peer, Message("text_processing", True))
-        self.assertTrue(self.engine.speak([Part(text="a;b")], {"punctuation_mode": "ALL"}))
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        self.assertEqual("all", self.peer.sent[-1]["orcaPunctuation"])
-        self.engine._disconnect()
-        self.assertFalse(self.engine.text_processing)
-
-    def test_key_capability_is_optional_and_reset_on_disconnect(self):
-        settings = {"_kind": "key"}
-        self.assertTrue(self.engine.speak([Part(text="control_delete")], settings))
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        self.assertNotIn("orcaKey", self.peer.sent[-1])
-        self.engine._clear()
-        self.engine._receive(self.peer, Message("key_processing", True))
-        self.assertTrue(self.engine.speak([Part(text="control_delete")], settings))
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        self.assertIs(True, self.peer.sent[-1]["orcaKey"])
-        self.engine._disconnect()
-        self.assertFalse(self.engine.key_processing)
-
-    def test_default_voice_requires_explicit_capability_and_resets(self):
-        self.send()
-        self.assertNotIn("orcaVoiceDefault", self.peer.sent[-1])
-        self.engine._clear()
-        self.engine._receive(self.peer, Message("voice_defaults", True))
-        self.send()
-        self.assertIs(True, self.peer.sent[-1]["orcaVoiceDefault"])
-        self.engine._disconnect()
-        self.assertFalse(self.engine.voice_defaults)
-
-    def test_default_voice_capability_rejects_non_boolean(self):
-        for value in (1, "true", None, []):
-            with self.assertRaises(ProtocolError):
-                Decoder().feed(
-                    encode("attribute_value", attribute="orcaVoiceDefaults", value=value)
-                )
-
-    def test_voice_selection_uses_current_id_and_falls_back_to_nvda_voice(self):
-        voice = Voice("native-id", "Anna", "de")
-        settings = {"synthesis_voice": voice_label(voice)}
-        # No selection capability or catalog yet: speak with NVDA's current voice.
-        self.assertTrue(self.engine.speak([Part(text="test")], settings))
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        self.assertNotIn("orcaVoice", self.peer.sent[-1])
-        self.engine._clear()
-        self.engine.voice_selection = True
-        self.engine.voices = (voice,)
-        self.assertTrue(self.engine.speak([Part(text="test")], settings))
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        self.assertEqual("native-id", self.peer.sent[-1]["orcaVoice"])
-        self.engine._clear()
-        self.engine._receive(self.peer, Message("voice_defaults", True))
-        # Empty catalog (remote settings disabled) or a name left from a local
-        # synthesizer must not silence Orca.
-        for voices, selected in (((), voice_label(voice)), ((voice,), "espeak-ng Standardstimme")):
-            self.engine.voices = voices
-            self.assertTrue(self.engine.speak([Part(text="test")], {"synthesis_voice": selected}))
-            self.engine._send(self.peer, self.engine.commands.get_nowait())
-            self.assertNotIn("orcaVoice", self.peer.sent[-1])
-            self.assertIs(True, self.peer.sent[-1]["orcaVoiceDefault"])
-            self.engine._clear()
-
-    def test_voice_catalog_refreshes_on_synth_change_and_disconnect(self):
-        voice = Voice("voice-id", "Name", "de")
-        self.assertIsNone(self.engine.voices)
-        self.engine._receive(self.peer, Message("commands", ("IndexCommand",)))
-        self.assertEqual("availableVoices", self.peer.sent[-1]["attribute"])
-        self.engine._receive(self.peer, Message("voices", (voice,)))
-        self.assertEqual((voice,), self.engine.voices)
-        self.engine._receive(self.peer, Message("commands", ("IndexCommand", "RateCommand")))
-        self.assertIsNone(self.engine.voices)
-        self.assertEqual("availableVoices", self.peer.sent[-1]["attribute"])
-        self.engine._receive(self.peer, Message("voices", ()))
-        self.assertEqual((), self.engine.voices)
-        self.engine._disconnect()
-        self.assertIsNone(self.engine.voices)
-
-    def test_character_semantics_survive_synth_without_character_mode(self):
-        self.engine.supported = set()
-        self.engine._receive(self.peer, Message("character_processing", True))
-        self.assertTrue(
-            self.engine.speak([Part(text=" ")], {"_kind": "char", "_character": "true"})
-        )
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        self.assertIs(True, self.peer.sent[-1]["orcaCharacter"])
-        self.assertIn(" ", self.peer.sent[-1]["sequence"])
-        self.engine._disconnect()
-        self.assertFalse(self.engine.character_processing)
-
-    def test_character_capability_is_strict_boolean(self):
-        for value in (1, "true", [], None):
-            with self.assertRaises(ProtocolError):
-                Decoder().feed(
-                    encode("attribute_value", attribute="orcaCharacterProcessing", value=value)
-                )
-
-    def test_key_capability_rejects_truthy_non_boolean_values(self):
-        for value in (1, "true", [], None):
-            with self.assertRaises(ProtocolError):
-                Decoder().feed(
-                    encode("attribute_value", attribute="orcaKeyProcessing", value=value)
-                )
-
-    def test_text_processing_capability_requires_boolean(self):
-        for value in (1, "true", None, []):
-            with self.assertRaises(ProtocolError):
-                Decoder().feed(
-                    encode("attribute_value", attribute="orcaTextProcessing", value=value)
-                )
-        self.assertEqual(
-            [Message("text_processing", True)],
-            Decoder().feed(encode("attribute_value", attribute="orcaTextProcessing", value=True)),
-        )
-
-    def test_prosody_scoped_to_supported_commands(self):
-        self.engine.supported = {"RateCommand", "LangChangeCommand"}
-        self.assertTrue(self.engine.speak([Part(text="Hallo")], {"rate": "40", "language": "de"}))
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        seq = self.peer.sent[-1]["sequence"]
-        self.assertEqual(
-            ["RateCommand", {"_offset": 20, "_multiplier": 1, "isDefault": False}], seq[0]
-        )
-        self.assertIn(["RateCommand", {"_offset": 0, "_multiplier": 1, "isDefault": True}], seq)
-
-    def test_dispatcher_language_default_and_explicit_language_scope(self):
-        self.engine.supported = {"LangChangeCommand"}
-        for language in (None, "", "NULL", "de-DE"):
-            with self.subTest(language=language):
-                self.engine.stop()
-                while not self.engine.commands.empty():
-                    self.engine._send(self.peer, self.engine.commands.get_nowait())
-                settings = {} if language is None else {"language": language}
-                self.assertTrue(self.engine.speak([Part(text="Sprache")], settings))
-                self.engine._send(self.peer, self.engine.commands.get_nowait())
-                sequence = self.peer.sent[-1]["sequence"]
-                commands = [
-                    item for item in sequence
-                    if isinstance(item, list) and item[0] == "LangChangeCommand"
-                ]
-                expected = [] if language != "de-DE" else [
-                    ["LangChangeCommand", {"lang": "de-DE", "isDefault": False}],
-                    ["LangChangeCommand", {"lang": None, "isDefault": True}],
-                ]
-                self.assertEqual(expected, commands)
-
-    def test_readiness_waits_for_correlated_peer_capabilities(self):
-        self.engine.ready.clear()
-        self.engine._receive(self.peer, Message("version", 2))
-        self.engine._receive(self.peer, Message("commands", ()))
-        self.assertFalse(self.engine.ready.is_set())
-        self.engine._receive(self.peer, Message("index", 0))
-        self.assertEqual([], self.events)
-        self.engine._receive(self.peer, Message("correlation", True))
-        self.assertFalse(self.engine.ready.is_set())
-        self.engine._receive(self.peer, Message("session_ready", True))
-        self.assertTrue(self.engine.ready.is_set())
-        with self.assertRaises(ConnectionError):
-            self.engine._receive(self.peer, Message("session_ready", False))
-
-    def test_stale_correlated_cancel_cannot_end_new_utterance(self):
-        self.engine.correlated = True
-        self.send()
-        old = self.engine.utterance_id
-        self.engine.stop()
-        self.assertTrue(self.engine.speak([Part(text="new")]))
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        current = self.engine.utterance_id
-        self.assertNotEqual(old, current)
-        self.engine._receive(self.peer, Message("index", 0, old))
-        self.engine._receive(self.peer, Message("index", 0))
-        self.assertEqual(current, self.engine.utterance_id)
-        self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
-        self.engine._receive(self.peer, Message("index", self.engine.end_index, current))
-        self.assertEqual("702 END", self.events[-1])
-
-    def test_repeated_stop_keeps_remote_cancel_pending(self):
-        self.send()
-        self.engine.stop()
-        self.engine.stop()
-        self.assertEqual(1, self.engine.commands.qsize())
-        self.engine._send(self.peer, self.engine.commands.get_nowait())
-        self.assertEqual("cancel", self.peer.sent[-1]["type"])
-        self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
-
-    def test_capability_change_does_not_relabel_an_active_utterance(self):
-        self.send()
-        self.engine._receive(self.peer, Message("correlation", True))
-        self.assertFalse(self.engine.active_correlated)
-        self.engine._receive(self.peer, Message("index", self.engine.end_index))
-        self.assertEqual(["701 BEGIN", "702 END"], self.events)
-
-    def test_initial_false_readiness_is_polled_until_nvda_main_thread_is_ready(self):
-        self.engine.ready.clear()
-        self.peer.incoming.put(
-            encode("protocol_version", version=2, channel="NVDA-SPEECH")
-            + encode("attribute_value", attribute="speechUtteranceIds", value=True)
-            + encode("attribute_value", attribute="supportedCommands", value=[])
-            + encode("attribute_value", attribute="speechSessionReady", value=False)
-        )
+    def test_hello_is_sent_on_xon_and_readiness_waits_for_the_output(self):
         self.engine.start()
         try:
-            deadline = time.monotonic() + 1
-            while time.monotonic() < deadline:
-                count = sum(msg.get("attribute") == "speechSessionReady" for msg in self.peer.sent)
-                if count >= 3:
-                    break
-                time.sleep(0.005)
-            self.assertGreaterEqual(count, 3)
-            self.assertFalse(self.engine.ready.is_set())
-            self.peer.incoming.put(
-                encode("attribute_value", attribute="speechSessionReady", value=True)
+            self.peer.incoming.put(b"\x11")
+            self.assertTrue(wait(lambda: self.peer.sent))
+            self.assertEqual(
+                {
+                    "type": "protocol_version",
+                    "version": PROTOCOL_VERSION,
+                    "channel": SPEECH_CHANNEL,
+                    "software": software(),
+                },
+                self.peer.sent[0],
             )
+            self.peer.incoming.put(HELLO)
+            time.sleep(0.05)
+            self.assertFalse(self.engine.ready.is_set())
+            self.assertIsNone(self.engine.speak(wanted()))
+            self.assertEqual([], self.types("ping"))
+            self.peer.incoming.put(OUTPUT)
             self.assertTrue(self.engine.ready.wait(1))
+            self.assertTrue(wait(lambda: self.types("ping")))
+        finally:
+            self.engine.close()
+
+    def test_a_client_that_never_offers_speech_is_given_up(self):
+        self.engine = Engine(lambda: self.peer, self.events.append, handshake_timeout=0.1)
+        self.peer.incoming.put(HELLO)
+        self.engine.start()
+        try:
+            self.assertTrue(wait(lambda: self.peer.closed))
+        finally:
+            self.engine.close()
+
+    def test_one_open_utterance_and_ascending_numbers(self):
+        self.engine.ready.set()
+        self.assertEqual(1, self.engine.speak(wanted()))
+        self.assertIsNone(self.engine.speak(wanted("busy")))
+        self.engine.stop()
+        self.assertEqual(2, self.engine.speak(wanted()))
+        self.engine._disconnect()
+        self.engine.ready.set()
+        self.assertEqual(3, self.engine.speak(wanted()))
+
+    def test_stop_drops_speech_that_was_not_sent_yet(self):
+        self.engine.ready.set()
+        self.engine.speak(wanted("old"))
+        self.engine.stop()
+        self.engine.stop()
+        self.engine._send(self.peer)
+        self.assertEqual([{"type": "cancel"}], self.peer.sent)
+        self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
+
+    def test_every_output_gets_another_number(self):
+        published = []
+        self.engine = Engine(
+            lambda: self.peer, self.events.append, status=lambda *state: published.append(state)
+        )
+        self.peer.incoming.put(HELLO + OUTPUT)
+        self.engine.start()
+        try:
+            self.assertTrue(self.engine.ready.wait(1))
+            first = self.engine.output_number
+            self.assertTrue(wait(lambda: (True, first) in published))
+            self.peer.incoming.put(encode("output", languages=["en"], voices=[], features=[]))
+            self.assertTrue(wait(lambda: self.engine.output.languages == ("en",)))
+            self.assertNotEqual(first, self.engine.output_number)
         finally:
             self.engine.close()
 
     def test_worker_recovers_from_silent_peer_during_active_speech(self):
-        before_close = []
-        original_close = self.peer.close
-
-        def close_peer():
-            before_close.extend(self.peer.sent)
-            original_close()
-
-        self.peer.close = close_peer
         replacement = Peer()
         peers = queue.Queue()
         peers.put(self.peer)
         peers.put(replacement)
-        stopped = threading.Event()
-
-        def event(value):
-            self.events.append(value)
-            if value == "703 STOP":
-                stopped.set()
 
         def connect():
             try:
@@ -514,75 +286,56 @@ class EngineTests(unittest.TestCase):
             except queue.Empty:
                 raise ConnectionError("No further test connection") from None
 
-        negotiation = (
-            encode("protocol_version", version=2, channel="NVDA-SPEECH")
-            + encode("attribute_value", attribute="speechUtteranceIds", value=True)
-            + encode("attribute_value", attribute="supportedCommands", value=[])
-            + encode("attribute_value", attribute="speechSessionReady", value=True)
-        )
-        self.peer.incoming.put(negotiation)
-        replacement.incoming.put(negotiation)
-        self.engine = Engine(connect, event, peer_timeout=0.3)
+        self.peer.incoming.put(HELLO + OUTPUT)
+        replacement.incoming.put(HELLO + OUTPUT)
+        self.engine = Engine(connect, self.events.append, peer_timeout=0.3)
         self.engine.start()
         try:
             self.assertTrue(self.engine.ready.wait(2))
-            self.assertTrue(self.engine.speak([Part(text="before silent peer")]))
-            deadline = time.monotonic() + 2
-            while not self.engine.end_index and time.monotonic() < deadline:
-                time.sleep(0.005)
-            old_id = self.engine.utterance_id
-            self.assertIsNotNone(old_id)
-            self.peer.incoming.put(encode("index", index=old_id, utterance=old_id))
-            self.assertTrue(stopped.wait(2))
+            self.assertEqual(1, self.engine.speak(wanted("before silent peer")))
+            self.assertTrue(wait(lambda: self.types("speak")))
+            self.peer.incoming.put(encode("progress", utterance=1, mark=1))
+            self.assertTrue(wait(lambda: self.peer.closed))
             self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
-            deadline = time.monotonic() + 2
-            while not self.peer.closed and time.monotonic() < deadline:
-                time.sleep(0.005)
-            self.assertTrue(self.peer.closed)
-            self.assertIn({"type": "cancel", "utterance": old_id}, before_close)
+            self.assertEqual({"type": "cancel"}, self.peer.sent[-1])
             self.assertTrue(self.engine.ready.wait(2))
-            self.assertTrue(self.engine.speak([Part(text="after silent peer")]))
-            deadline = time.monotonic() + 2
-            while not self.engine.end_index and time.monotonic() < deadline:
-                time.sleep(0.005)
-            current = self.engine.utterance_id
-            self.assertIsNotNone(current)
-            self.assertNotEqual(old_id, current)
+            self.assertEqual(2, self.engine.speak(wanted("after silent peer")))
             replacement.incoming.put(
-                encode("index", index=0, utterance=old_id)
-                + encode("index", index=current, utterance=current)
-                + encode("index", index=self.engine.end_index, utterance=current)
+                encode("done", utterance=1, reason="cancelled")
+                + encode("done", utterance=2, reason="end")
             )
-            deadline = time.monotonic() + 2
-            while "702 END" not in self.events and time.monotonic() < deadline:
-                time.sleep(0.005)
+            self.assertTrue(wait(lambda: "702 END" in self.events))
             self.assertEqual(["701 BEGIN", "703 STOP", "701 BEGIN", "702 END"], self.events)
         finally:
             self.engine.close()
         self.assertFalse(self.engine.thread.is_alive())
 
-    def test_worker_peer_timeout_does_not_fake_speech_success(self):
-        self.engine.ready.clear()
-        self.engine.peer_timeout = 0.03
+    def test_worker_refuses_another_version_and_names_both(self):
+        error = io.StringIO()
         self.peer.incoming.put(
-            encode("protocol_version", version=2, channel="NVDA-SPEECH")
-            + encode("attribute_value", attribute="speechUtteranceIds", value=True)
-            + encode("attribute_value", attribute="supportedCommands", value=[])
-            + encode("attribute_value", attribute="speechSessionReady", value=True)
+            encode("protocol_version", version=3, channel=SPEECH_CHANNEL, software="rdAccess 2.0")
+            + OUTPUT
         )
-        self.engine.start()
-        self.assertTrue(self.engine.ready.wait(1))
-        self.assertTrue(self.engine.speak([Part(text="timeout")]))
-        deadline = time.monotonic() + 1
-        while not self.events and time.monotonic() < deadline:
-            time.sleep(0.005)
-        self.engine.close()
-        self.assertEqual(["701 BEGIN", "703 STOP"], self.events)
-        self.assertNotIn("702 END", self.events)
-        speech = next(msg for msg in self.peer.sent if msg["type"] == "speak")
-        cancels = [msg for msg in self.peer.sent if msg["type"] == "cancel"]
-        self.assertTrue(cancels)
-        self.assertTrue(all(msg.get("utterance") == speech["utterance"] for msg in cancels))
+        with contextlib.redirect_stderr(error):
+            self.engine.start()
+            try:
+                self.assertTrue(wait(lambda: self.peer.closed))
+            finally:
+                self.engine.close()
+        self.assertFalse(self.engine.ready.is_set())
+        self.assertIn("rdAccess 2.0", error.getvalue())
+        self.assertIn("protocol 3", error.getvalue())
+        self.assertIn("expects 4", error.getvalue())
+
+    def test_worker_rejects_messages_before_the_hello(self):
+        self.peer.incoming.put(OUTPUT)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.engine.start()
+            try:
+                self.assertTrue(wait(lambda: self.peer.closed))
+            finally:
+                self.engine.close()
+        self.assertFalse(self.engine.ready.is_set())
 
 
 class SocketPeer:
@@ -632,29 +385,23 @@ class WakeTests(unittest.TestCase):
             engine = Engine(lambda: peer, lambda _event: None, peer_timeout=3600)
             engine.start()
             try:
-                peer.remote.sendall(
-                    b"\x11"
-                    + encode("protocol_version", version=2, channel="NVDA-SPEECH")
-                    + encode("attribute_value", attribute="supportedCommands", value=[])
-                    + encode("attribute_value", attribute="speechUtteranceIds", value=True)
-                    + encode("attribute_value", attribute="speechSessionReady", value=True)
-                )
+                peer.remote.sendall(b"\x11" + HELLO + OUTPUT)
                 self.assertTrue(engine.ready.wait(1))
                 started = time.monotonic()
-                self.assertTrue(engine.speak([Part(text="one")]))
+                engine.speak(wanted("one"))
                 first = peer.next(("speak", "cancel"))
                 engine.stop()
-                self.assertTrue(engine.speak([Part(text="two")]))
+                engine.speak(wanted("two"))
                 cancel = peer.next(("speak", "cancel"))
                 second = peer.next(("speak", "cancel"))
                 elapsed = time.monotonic() - started
             finally:
                 engine.stopping.set()
-                peer.remote.sendall(encode("index", index=0, utterance=engine.utterance_id))
+                peer.remote.sendall(encode("done", utterance=2, reason="cancelled"))
                 engine.close()
         self.assertEqual("speak", first["type"])
-        self.assertEqual({"type": "cancel", "utterance": first["utterance"]}, cancel)
-        self.assertEqual("two", second["sequence"][1])
+        self.assertEqual({"type": "cancel"}, cancel)
+        self.assertEqual({"text": "two"}, second["parts"][1])
         self.assertLess(elapsed, 1)
         self.assertFalse(engine.thread.is_alive())
         self.assertIsNone(engine.wake_r)
@@ -673,29 +420,45 @@ class WakeTests(unittest.TestCase):
         engine._wake()
 
 
+class StillEngine(Engine):
+    """Accepts requests without a connection."""
+
+    def start(self):
+        self.output = VOICES
+        self.ready.set()
+
+    def close(self):
+        pass
+
+
+def run_module(text, engine=StillEngine, reference=lambda: None):
+    output = io.StringIO()
+    engines = []
+
+    def factory(event):
+        engines.append(engine(Peer, event))
+        return engines[0]
+
+    Module(io.StringIO(text), output, factory, reference).run()
+    return output.getvalue().splitlines(), engines[0]
+
+
 class ModuleTests(unittest.TestCase):
     def test_pending_terminals_follow_acceptance_on_module_stdout(self):
-        class WaitingEngine(Engine):
-            def start(self):
-                self.ready.set()
-
-            def close(self):
-                pass
-
-        output = io.StringIO()
-        Module(
-            io.StringIO("INIT\nSPEAK\nerste\n.\nPAUSE\nSPEAK\nzweite\n.\nSTOP\nQUIT\n"),
-            output,
-            lambda event: WaitingEngine(Peer, event),
-        ).run()
-        lifecycle = [
-            line for line in output.getvalue().splitlines()
-            if line.startswith(("200 ", "701 ", "702 ", "703 ", "704 "))
-        ]
-        self.assertEqual([
-            "200 OK SPEAKING", "701 BEGIN", "704 PAUSE",
-            "200 OK SPEAKING", "701 BEGIN", "703 STOP",
-        ], lifecycle)
+        lines, _engine = run_module(
+            "INIT\nSPEAK\nerste\n.\nPAUSE\nSPEAK\nzweite\n.\nSTOP\nQUIT\n"
+        )
+        self.assertEqual(
+            [
+                "200 OK SPEAKING",
+                "701 BEGIN",
+                "704 PAUSE",
+                "200 OK SPEAKING",
+                "701 BEGIN",
+                "703 STOP",
+            ],
+            [line for line in lines if line.startswith(("200 ", "701 ", "702 ", "703 ", "704 "))],
+        )
 
     def test_server_audio_probe_is_rejected_then_module_output_accepted(self):
         class TestEngine(Engine):
@@ -723,93 +486,59 @@ class ModuleTests(unittest.TestCase):
         )
         self.assertEqual("210 OK QUIT", lines[-1])
 
-    def test_list_voices_exposes_only_negotiated_selection(self):
-        voice = Voice("native-id", "Anna", "de")
-        for supported in (False, True):
+    def test_voices_of_the_client_are_listed(self):
+        lines, _engine = run_module("INIT\nLIST VOICES\nQUIT\n")
+        self.assertIn("200-Anna\tde-DE\tnone", lines)
 
-            class CatalogEngine(Engine):
-                def start(self, enabled=supported):
-                    self.voice_selection = enabled
-                    self.voices = (voice,)
+    def test_settings_and_dot_stuffing_reach_the_message(self):
+        sent = []
 
-                def close(self):
-                    pass
+        class CapturingEngine(StillEngine):
+            def speak(self, request):
+                sent.append(request.message)
+                return 1
 
-            output = io.StringIO()
-            Module(
-                io.StringIO("INIT\nLIST VOICES\nQUIT\n"),
-                output,
-                lambda event: CatalogEngine(Peer, event),
-            ).run()
-            if supported:
-                self.assertIn("200-" + voice_label(voice) + "\tde\tnone", output.getvalue())
-            else:
-                self.assertIn("200-NVDA\tnone\tdefault", output.getvalue())
-                self.assertNotIn(voice_label(voice), output.getvalue())
+        lines, _engine = run_module(
+            "INIT\nSET\nrate=14\npunctuation_mode=some\n.\n"
+            "SPEAK\n..hello\n.\nCHAR\n<\n.\nCHAR\nspace\n.\nKEY\n&\n.\nKEY\nspace\n.\nSTOP\nQUIT\n",
+            CapturingEngine,
+            lambda: GlobalValues(rate=-6),
+        )
+        self.assertEqual([".hello", "<", " ", "&", "space"], [m.parts[-1].text for m in sent])
+        self.assertEqual([None, "character", "character", "key", "key"], [m.kind for m in sent])
+        self.assertEqual({(10, "some")}, {(m.by.rate, m.punctuation) for m in sent})
+        self.assertEqual("210 OK QUIT", lines[-1])
 
-    def test_initialization_dot_stuffing_and_shutdown(self):
-        captured = []
+    def test_text_that_cannot_be_sent_is_refused(self):
+        lines, _engine = run_module("INIT\nSPEAK\n<speak>broken\n.\nKEY\na\nb\n.\nQUIT\n")
+        self.assertEqual(2, lines.count("301 UNSUPPORTED MESSAGE"))
 
-        class TestEngine(Engine):
+    def test_without_a_client_speech_is_refused(self):
+        class NoClient(StillEngine):
             def start(self):
-                self.ready.set()
-
-            def close(self):
                 pass
 
-            def speak(self, parts, settings=None):
-                captured.extend(parts)
-                return True
+        lines, _engine = run_module("INIT\nSPEAK\ntext\n.\nQUIT\n", NoClient)
+        self.assertIn("301 REMOTE UNAVAILABLE", lines)
 
-        source = io.StringIO(
-            "INIT\nSET\nrate=0\n.\nSPEAK\n..hello\n.\nCHAR\n<\n.\nKEY\n&\n.\nSTOP\nQUIT\n"
-        )
-        output = io.StringIO()
-        Module(source, output, lambda event: TestEngine(Peer, event)).run()
-        self.assertEqual([Part(text=".hello"), Part(text="<"), Part(text="&")], captured)
-        self.assertIn("200 OK SPEAKING", output.getvalue())
-        self.assertIn("210 OK QUIT", output.getvalue())
+    def test_each_utterance_gets_a_line_without_text_at_a_high_log_level(self):
+        for level, expected in ((3, 0), (4, 1)):
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error):
+                run_module(
+                    f"INIT\nLOGLEVEL\nlog_level={level}\n.\nSET\nrate=14\nlanguage=de\n.\n"
+                    "SPEAK\nsecret\n.\nQUIT\n"
+                )
+            lines = error.getvalue().splitlines()
+            self.assertEqual(expected, len(lines))
+            self.assertNotIn("secret", error.getvalue())
+        self.assertIn("utterance 1: lang de, voice default, rate 57-50=+7", lines[0])
 
-    def test_single_character_keys_do_not_use_normal_punctuation_filter(self):
-        captured = []
-
-        class TestEngine(Engine):
-            def start(self):
-                self.ready.set()
-
-            def close(self):
-                pass
-
-            def speak(self, parts, settings=None):
-                captured.append((parts, settings))
-                return True
-
-        source = io.StringIO(
-            "INIT\nSET\npunctuation_mode=none\n.\nKEY\nspace\n.\nKEY\n;\n.\nKEY\nReturn\n.\nQUIT\n"
-        )
-        Module(source, io.StringIO(), lambda event: TestEngine(Peer, event)).run()
-        self.assertEqual([Part(text="space")], captured[0][0])
-        self.assertEqual("key", captured[0][1]["_kind"])
-        self.assertEqual("true", captured[1][1]["_character"])
-        self.assertNotIn("_character", captured[2][1])
-        self.assertEqual("none", captured[2][1]["punctuation_mode"])
-
-    def test_invalid_and_oversized_input_terminate_boundedly(self):
-        result = subprocess.run(
-            [sys.executable, "-m", "orca_remote.module"],
-            input="INIT\nSPEAK\n" + "a" * 70000 + "\n.\n",
-            text=True,
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
-        self.assertEqual(0, result.returncode)
-        self.assertNotIn("200 OK SPEAKING", result.stdout)
-        self.assertNotIn("a" * 100, result.stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_a_long_line_does_not_end_the_module(self):
+        lines, engine = run_module("INIT\nSPEAK\n" + "Wort " * 30000 + "\n.\nSTOP\nQUIT\n")
+        self.assertIn("200 OK SPEAKING", lines)
+        self.assertEqual(1, engine.last_utterance)
+        self.assertEqual("210 OK QUIT", lines[-1])
 
 
 class ProtocolOutputTests(unittest.TestCase):
@@ -822,8 +551,15 @@ with protocol_output() as output:
     output.write("200 OK SPEAKING\\n")
 """
         result = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True,
-            timeout=5, check=True,
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
         )
         self.assertEqual("200 OK SPEAKING\n", result.stdout)
         self.assertEqual("native reconnect diagnostic\n", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

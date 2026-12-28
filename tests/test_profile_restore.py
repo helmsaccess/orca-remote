@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
-from orca_remote.profile_restore import restore_profiles
+from orca_remote.profile_restore import SchemaDirectorySettings, restore_profiles
 
 
 class Store:
@@ -72,3 +72,61 @@ class ProfileRestoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore_profiles(["default", "../other"], self.factory(stores))
         self.assertEqual("orca-remote", stores["/org/gnome/orca/default/speech/"].value)
+
+    def test_another_orca_build_uses_its_own_settings(self):
+        root = "/org/example/orca-next/default/"
+        stores = {
+            root + "speech/": Store("orca-remote"),
+            root + "extensions/orca-remote-control/": Store({"fallback": "espeak-ng"}),
+        }
+        schemas = []
+
+        def new_with_path(schema, path):
+            schemas.append(schema)
+            return stores[path]
+
+        factory = SimpleNamespace(new_with_path=new_with_path, sync=lambda: None)
+        restore_profiles(["default"], factory, "org.example.Orca-Next")
+        self.assertEqual("espeak-ng", stores[root + "speech/"].value)
+        self.assertEqual(
+            ["org.example.Orca-Next.Speech", "org.example.Orca-Next.Extensions"], schemas
+        )
+
+    def test_schemas_of_a_build_come_from_its_directory(self):
+        calls = []
+
+        class Source:
+            def lookup(self, schema, recursive):
+                calls.append(("lookup", schema, recursive))
+                return None if schema == "missing" else f"schema:{schema}"
+
+        def new_from_directory(directory, parent, trusted):
+            calls.append(("directory", directory, parent, trusted))
+            return Source()
+
+        gio = SimpleNamespace(
+            Settings=SimpleNamespace(
+                new_full=lambda schema, backend, path: (schema, backend, path),
+                sync=lambda: calls.append(("sync",)),
+            ),
+            SettingsSchemaSource=SimpleNamespace(
+                get_default=lambda: "system", new_from_directory=new_from_directory
+            ),
+        )
+        settings = SchemaDirectorySettings(gio, "/opt/next/share/glib-2.0/schemas")
+        self.assertEqual(
+            ("schema:org.example.Speech", None, "/org/example/default/speech/"),
+            settings.new_with_path("org.example.Speech", "/org/example/default/speech/"),
+        )
+        with self.assertRaisesRegex(RuntimeError, "missing"):
+            settings.new_with_path("missing", "/x/")
+        settings.sync()
+        self.assertEqual(
+            [
+                ("directory", "/opt/next/share/glib-2.0/schemas", "system", False),
+                ("lookup", "org.example.Speech", True),
+                ("lookup", "missing", True),
+                ("sync",),
+            ],
+            calls,
+        )

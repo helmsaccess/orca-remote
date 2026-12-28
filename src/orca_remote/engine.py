@@ -8,18 +8,41 @@ by the transport heartbeat and does not imply successful speech completion.
 
 from __future__ import annotations
 
-import queue
+import contextlib
 import select
 import socket
+import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from .protocol import CHANNEL, Decoder, Message, ProtocolError, encode
+from .host_speech import Request
+from .speech_messages import (
+    Cancel,
+    ClientMessage,
+    Done,
+    Mark,
+    Output,
+    Ping,
+    Progress,
+    Speak,
+    encode_message,
+    parse_client_message,
+)
 from .transport import Channel, Selectable
-from .utterance import Part
-from .voices import Voice, find_voice
+from .wire import (
+    MAX_UTTERANCE,
+    SPEECH_CHANNEL,
+    ControlFrame,
+    Framer,
+    JsonFrame,
+    ProtocolError,
+    VersionMismatch,
+    hello,
+    parse_hello,
+)
 
 # Upper bound for one worker pass; timers below are checked at this granularity.
 TICK = 0.02
@@ -29,16 +52,17 @@ class PeerGone(ConnectionError):
     """The peer cannot answer any more: EOF, rd_pipe XOFF, no client, or an expired heartbeat."""
 
 
-@dataclass(frozen=True)
-class Speak:
-    parts: tuple[Part, ...]
-    generation: int
-    settings: tuple[tuple[str, str], ...] = ()
+@dataclass
+class _Open:
+    """The utterance Speech Dispatcher waits for."""
 
-
-@dataclass(frozen=True)
-class Cancel:
-    utterance: int | None
+    utterance: int
+    # Marks not reported yet, by their number.
+    marks: list[tuple[int, str]]
+    numbers: frozenset[int]
+    # Messages for the rest of a long text; each has a number of its own.
+    rest: list[Speak]
+    started: bool = False
 
 
 class Engine:
@@ -48,41 +72,31 @@ class Engine:
         event: Callable[[str], None],
         *,
         connect_timeout: float = 2.0,
-        status: Callable[[bool], None] | None = None,
+        status: Callable[[bool, int], None] | None = None,
         peer_timeout: float = 5.0,
+        handshake_timeout: float = 15.0,
     ) -> None:
         self.factory = factory
         self.event = event
         self.connect_timeout = connect_timeout
-        self.peer_seen = False
+        self.handshake_timeout = handshake_timeout
         self.status = status
         self.peer_timeout = peer_timeout
-        self.last_peer_reply = 0.0
         self.ready = threading.Event()
         self.stopping = threading.Event()
         self.lock = threading.RLock()
-        self.generation = 0
-        self.pending = False
-        self.commands: queue.Queue[Speak | Cancel] = queue.Queue(maxsize=8)
-        self.active: dict[int, str] = {}
-        self.end_index = 0
-        self.started = False
-        self.correlated = False
-        self.text_processing = False
-        self.key_processing = False
-        self.character_processing = False
-        self.voice_selection = False
-        self.voice_defaults = False
-        self.session_ready = False
-        self.version_seen = False
-        self.commands_seen = False
-        self.requested_capabilities = False
-        self.active_correlated = False
-        self.utterance_id: int | None = None
-        self.last_cancel_id: int | None = None
-        self.supported: set[str] = set()
-        self.voices: tuple[Voice, ...] | None = None
-        self.next_index = 1
+        # What the worker has yet to write.
+        self.commands: deque[Speak | Cancel] = deque()
+        self.open: _Open | None = None
+        self.last_utterance = 0
+        # The last utterance written to the channel while its ``done`` is missing.
+        self.unanswered: int | None = None
+        self.output: Output | None = None
+        # Another number for each ``output``, also of another process of this module.
+        self.output_number = 0
+        self.peer: str | None = None
+        self.peer_seen = False
+        self.last_peer_message = 0.0
         self.wake_r: socket.socket | None = None
         self.wake_w: socket.socket | None = None
         self.thread = threading.Thread(target=self._run, name="orca-remote-io", daemon=True)
@@ -114,57 +128,49 @@ class Engine:
                 pass
         return channel.read(timeout) if channel in readable else None
 
-    def _selected_voice(self, selected: str) -> Voice | None:
-        """Return the NVDA voice for an Orca voice name, or None for NVDA's current voice.
-
-        While Orca Remote is the synthesizer, speech always goes to the RDP peer.
-        A voice the peer does not offer (a name left from a local synthesizer, an
-        empty catalog or no voice selection support) falls back to NVDA's current
-        voice instead of silencing Orca.
-        """
-        if selected in ("NULL", "NVDA", "") or not self.voice_selection or not self.voices:
-            return None
-        try:
-            return find_voice(self.voices, selected)
-        except ProtocolError:
-            return None
-
-    def speak(self, parts: list[Part], settings: dict[str, str] | None = None) -> bool:
+    def speak(self, request: Request) -> int | None:
+        """The number of the accepted utterance; None if it cannot be spoken now."""
         with self.lock:
-            if not self.ready.is_set() or self.end_index or self.pending:
-                return False
-            try:
-                self.commands.put_nowait(
-                    Speak(tuple(parts), self.generation, tuple((settings or {}).items()))
-                )
-                self.pending = True
-            except queue.Full:
-                return False
-            self._wake()
-            return True
+            if not self.ready.is_set() or self.open is not None:
+                return None
+            own = [] if request.message.kind else [1]
+            numbers = frozenset([*own, *(number for number, _name in request.marks)])
+            self.open = _Open(0, list(request.marks), numbers, list(request.rest))
+            return self._say(self.open, request.message)
+
+    def _say(self, utterance: _Open, message: Speak) -> int:
+        self.last_utterance += 1
+        utterance.utterance = self.last_utterance
+        self.commands.append(replace(message, utterance=self.last_utterance))
+        self._wake()
+        return self.last_utterance
 
     def stop(self, paused: bool = False) -> None:
-        # Stop has priority and invalidates old indices synchronously.
+        # For the host the utterance ends here; later messages about it are ignored.
         with self.lock:
-            was_active = bool(self.end_index) or self.pending
-            was_started = self.started
-            target_id = self.utterance_id if self.active_correlated else self.last_cancel_id
-            self.last_cancel_id = target_id
-            self._clear()
-            if self.ready.is_set() and (target_id is not None or not self.correlated):
-                self.commands.put_nowait(Cancel(target_id))
+            self.commands.clear()
+            if self.ready.is_set():
+                # Also without an open utterance: a character is done before it is heard.
+                self.commands.append(Cancel())
                 self._wake()
-            if was_active:
-                self._emit_terminal("704 PAUSE" if paused else "703 STOP", was_started)
+            self._finish("704 PAUSE" if paused else "703 STOP")
 
-    def _emit_terminal(self, event: str, was_started: bool) -> None:
-        # The output-module protocol requires BEGIN before every terminal event,
-        # including a request cancelled before the remote queue starts playback.
-        # Preserve real playback BEGIN normally; only close an unstarted request
-        # with the permitted receive-time fallback. Never fabricate text marks.
-        if not was_started:
+    def _finish(self, event: str) -> None:
+        """Ends the open utterance; Speech Dispatcher needs BEGIN before every other event."""
+        finished, self.open = self.open, None
+        if finished is not None:
+            self._begin(finished)
+            self.event(event)
+
+    def _begin(self, utterance: _Open) -> None:
+        if not utterance.started:
+            utterance.started = True
             self.event("701 BEGIN")
-        self.event(event)
+
+    def _reach(self, utterance: _Open, mark: int) -> None:
+        """Reports every mark up to this one: synthesizers leave some out."""
+        while utterance.marks and utterance.marks[0][0] <= mark:
+            self.event("700-" + utterance.marks.pop(0)[1] + "\n700 INDEX MARK")
 
     def close(self) -> None:
         self.stopping.set()
@@ -173,245 +179,88 @@ class Engine:
         self.thread.join(timeout=3)
         try:
             if self.status:
-                self.status(False)
+                self.status(False, self.output_number)
         except OSError:
             pass
-
-    def _clear(self) -> None:
-        self.generation += 1
-        self.pending = False
-        self.active.clear()
-        self.end_index = 0
-        self.utterance_id = None
-        self.active_correlated = False
-        self.started = False
-        while True:
-            try:
-                self.commands.get_nowait()
-            except queue.Empty:
-                break
 
     def _disconnect(self) -> None:
         with self.lock:
             # Retire ownership before callbacks, including a possibly broken
             # Speech Dispatcher output. Repeated cleanup cannot emit twice.
             self.ready.clear()
+            self.peer = None
             self.peer_seen = False
-            self.last_peer_reply = 0.0
-            self.supported.clear()
-            self.correlated = False
-            self.text_processing = False
-            self.key_processing = False
-            self.character_processing = False
-            self.voice_selection = False
-            self.voice_defaults = False
-            self.session_ready = False
-            self.version_seen = False
-            self.commands_seen = False
-            self.requested_capabilities = False
-            self.voices = None
-            active = bool(self.end_index) or self.pending
-            was_started = self.started
-            self._clear()
+            self.output = None
+            self.commands.clear()
+            self.unanswered = None
             try:
                 if self.status:
-                    self.status(False)
+                    self.status(False, self.output_number)
             except OSError:
                 # RuntimeStatus already tolerates filesystem errors. Keep the
                 # optional callback boundary independent from terminal delivery.
                 pass
-            if active:
-                self._emit_terminal("703 STOP", was_started)
+            self._finish("703 STOP")
 
-    def _allocate(self) -> int:
-        # Never reuse indices within one module lifetime: delayed callbacks stay stale.
-        if self.next_index >= 2147483647:
-            raise ProtocolError("index space exhausted; restart module")
-        index = self.next_index
-        self.next_index += 1
-        return index
-
-    def _send(self, channel: Channel, cmd: Speak | Cancel) -> None:
+    def _send(self, channel: Channel) -> None:
         with self.lock:
-            if isinstance(cmd, Cancel):
-                if self.correlated and cmd.utterance is not None:
-                    channel.write(encode("cancel", utterance=cmd.utterance))
-                else:
-                    channel.write(encode("cancel"))
-                return
-            if cmd.generation != self.generation:
-                return
-            self.pending = False
-            self.active_correlated = self.correlated
-            sequence: list[object] = []
-            resets: list[object] = []
-            settings = dict(cmd.settings)
-            for setting, command in (
-                ("rate", "RateCommand"),
-                ("pitch", "PitchCommand"),
-                ("volume", "VolumeCommand"),
-            ):
-                if command in self.supported and setting in settings:
-                    try:
-                        value = int(settings[setting])
-                    except ValueError as error:
-                        raise ProtocolError("invalid numeric speech setting") from error
-                    if not -100 <= value <= 100:
-                        raise ProtocolError("speech setting out of range")
-                    sequence.append(
-                        [
-                            command,
-                            {
-                                "_offset": int(value / 2),
-                                "_multiplier": 1,
-                                "isDefault": int(value / 2) == 0,
-                            },
-                        ]
-                    )
-                    resets.append([command, {"_offset": 0, "_multiplier": 1, "isDefault": True}])
-            if (
-                "CharacterModeCommand" in self.supported
-                and settings.get("_character") == "true"
-                and not self.character_processing
-            ):
-                sequence.append(["CharacterModeCommand", {"state": True, "isDefault": False}])
-                resets.append(["CharacterModeCommand", {"state": False, "isDefault": True}])
-            language = settings.get("language", "")
-            if "LangChangeCommand" in self.supported and language and language != "NULL":
-                sequence.append(["LangChangeCommand", {"lang": language, "isDefault": False}])
-                resets.append(["LangChangeCommand", {"lang": None, "isDefault": True}])
-            start = self._allocate()
-            self.utterance_id = start
-            self.active[start] = "BEGIN"
-            sequence.append(["IndexCommand", {"index": start}])
-            for part in cmd.parts:
-                if part.text:
-                    sequence.append(part.text)
-                if part.mark:
-                    index = self._allocate()
-                    self.active[index] = part.mark
-                    sequence.append(["IndexCommand", {"index": index}])
-            sequence.extend(resets)
-            self.end_index = self._allocate()
-            sequence.append(["IndexCommand", {"index": self.end_index}])
-            metadata: dict[str, object] = {}
-            voice = self._selected_voice(settings.get("synthesis_voice", "NULL"))
-            if voice is not None:
-                metadata["orcaVoice"] = voice.identifier
-            elif self.voice_defaults:
-                metadata["orcaVoiceDefault"] = True
-            if self.active_correlated:
-                metadata["utterance"] = self.utterance_id
-            if self.character_processing and settings.get("_kind") == "char":
-                metadata["orcaCharacter"] = True
-            if self.key_processing and settings.get("_kind") == "key":
-                metadata["orcaKey"] = True
-            if self.text_processing:
-                punctuation = settings.get("punctuation_mode", "none").lower()
-                if punctuation not in ("none", "some", "most", "all"):
-                    raise ProtocolError("invalid punctuation mode")
-                metadata["orcaPunctuation"] = punctuation
-            channel.write(encode("speak", sequence=sequence, **metadata))
+            while self.commands:
+                message = self.commands.popleft()
+                if isinstance(message, Speak):
+                    self.unanswered = message.utterance
+                channel.write(encode_message(message))
 
-    def _receive(self, channel: Channel, message: Message) -> None:
-        self.peer_seen = True
-        self.last_peer_reply = time.monotonic()
-        if message.kind == "connected":
-            channel.write(encode("protocol_version", version=2, channel=CHANNEL))
-        elif message.kind == "version":
-            self.version_seen = True
-            if not self.requested_capabilities:
-                self.requested_capabilities = True
-                channel.write(encode("attribute_request", attribute="supportedCommands"))
-                channel.write(encode("attribute_request", attribute="speechUtteranceIds"))
-                channel.write(encode("attribute_request", attribute="speechSessionReady"))
-                channel.write(encode("attribute_request", attribute="orcaTextProcessing"))
-                channel.write(encode("attribute_request", attribute="orcaKeyProcessing"))
-                channel.write(encode("attribute_request", attribute="orcaCharacterProcessing"))
-                channel.write(encode("attribute_request", attribute="orcaVoiceSelection"))
-                channel.write(encode("attribute_request", attribute="orcaVoiceDefaults"))
-        elif message.kind == "voices" and isinstance(message.value, tuple):
-            voices: list[Voice] = []
-            for voice in message.value:
-                if not isinstance(voice, Voice):
-                    raise ProtocolError("invalid voice catalog message")
-                voices.append(voice)
-            with self.lock:
-                self.voices = tuple(voices)
-        elif message.kind == "voice_defaults":
-            self.voice_defaults = message.value is True
-        elif message.kind == "voice_selection":
-            self.voice_selection = message.value is True
-        elif message.kind == "character_processing":
-            self.character_processing = message.value is True
-        elif message.kind == "key_processing":
-            self.key_processing = message.value is True
-        elif message.kind == "text_processing":
-            self.text_processing = message.value is True
-        elif message.kind == "session_ready":
-            self.session_ready = message.value is True
-            if not self.session_ready and self.ready.is_set():
-                raise ConnectionError("NVDA speech session is no longer ready")
-            if self.version_seen and self.commands_seen and self.correlated and self.session_ready:
+    def _feed(self, channel: Channel, framer: Framer, data: bytes) -> None:
+        for frame in framer.feed(data):
+            self.peer_seen = True
+            self.last_peer_message = time.monotonic()
+            if isinstance(frame, ControlFrame):
+                # Every XON starts a new client connection with its own hello.
+                if not frame.connected:
+                    raise PeerGone("rd_pipe disconnected")
+                self.peer = None
+                channel.write(hello(SPEECH_CHANNEL))
+            elif self.peer is None:
+                self.peer = parse_hello(frame.fields, SPEECH_CHANNEL).software
+            else:
+                self._receive(parse_client_message(frame.fields))
+
+    def _receive(self, message: ClientMessage) -> None:
+        with self.lock:
+            if isinstance(message, Output):
+                self.output = message
+                self.output_number = time.monotonic_ns()
                 self.ready.set()
-        elif message.kind == "correlation":
-            self.correlated = message.value is True
-            if self.version_seen and self.commands_seen and self.correlated and self.session_ready:
-                self.ready.set()
-        elif message.kind == "commands" and isinstance(message.value, tuple):
-            commands: set[str] = set()
-            for command in message.value:
-                if not isinstance(command, str):
-                    raise ProtocolError("invalid supported command")
-                commands.add(command)
-            self.supported = commands
-            # supportedCommands is also pushed when the local synthesizer changes.
-            # Invalidate old IDs before asking the permission-aware existing sender.
-            with self.lock:
-                self.voices = None
-            channel.write(encode("attribute_request", attribute="availableVoices"))
-            self.commands_seen = True
-            if self.version_seen and self.correlated and self.session_ready:
-                self.ready.set()
-        elif message.kind == "disconnected":
-            raise PeerGone("rd_pipe disconnected")
-        elif message.kind == "request":
-            values: dict[str, object] = {
-                "protocolVersion": 2,
-                "timeSinceInput": 0,
-                "supportedSettings": [],
-                "capsLockToggle": None,
-            }
-            if message.value in values:
-                channel.write(
-                    encode(
-                        "attribute_value", attribute=message.value, value=values[str(message.value)]
-                    )
-                )
-        elif message.kind == "index":
-            with self.lock:
-                index = message.value
-                if self.active_correlated and (
-                    message.utterance is None or message.utterance != self.utterance_id
-                ):
+                return
+            if not isinstance(message, (Progress, Done)):
+                return
+            if isinstance(message, Done) and message.utterance == self.unanswered:
+                self.unanswered = None
+            utterance = self.open
+            if utterance is None or utterance.utterance != message.utterance:
+                # Crossed with a cancel.
+                return
+            if isinstance(message, Progress):
+                if message.mark not in utterance.numbers:
+                    raise ProtocolError("unknown mark")
+                self._begin(utterance)
+                self._reach(utterance, message.mark)
+            elif message.cancelled:
+                self._finish("703 STOP")
+            else:
+                self._begin(utterance)
+                if utterance.rest:
+                    marks = [
+                        part.number
+                        for message in utterance.rest
+                        for part in message.parts
+                        if isinstance(part, Mark)
+                    ]
+                    self._reach(utterance, min(marks, default=MAX_UTTERANCE) - 1)
+                    self._say(utterance, utterance.rest.pop(0))
                     return
-                if type(index) is not int:
-                    return
-                if index == 0 and self.end_index:
-                    was_started = self.started
-                    self._clear()
-                    self._emit_terminal("703 STOP", was_started)
-                elif index == self.end_index and self.end_index:
-                    was_started = self.started
-                    self._clear()
-                    self._emit_terminal("702 END", was_started)
-                elif index in self.active:
-                    mark = self.active.pop(index)
-                    if mark == "BEGIN":
-                        self.started = True
-                        self.event("701 BEGIN")
-                    else:
-                        self.event("700-" + mark + "\n700 INDEX MARK")
+                self._reach(utterance, MAX_UTTERANCE)
+                self._finish("702 END")
 
     def _run(self) -> None:
         try:
@@ -426,90 +275,67 @@ class Engine:
     def _serve(self) -> None:
         while not self.stopping.is_set():
             channel: Channel | None = None
-            cancel_target: int | None = None
+            framer = Framer()
             gone = False
             try:
                 channel = self.factory()
-                decoder = Decoder()
-                opened = time.monotonic()
-                handshake = opened + 15
-                ping_at = opened
-                report_at = opened
-                while not self.stopping.is_set():
-                    try:
-                        data = self._read(channel, TICK)
-                    except ConnectionError as error:
-                        raise PeerGone("RDP peer disconnected") from error
-                    if data:
-                        for message in decoder.feed(data):
-                            self._receive(channel, message)
-                    if not self.peer_seen and time.monotonic() - opened > self.connect_timeout:
-                        raise PeerGone("RDP pipe has no client")
-                    if not self.ready.is_set() and time.monotonic() > handshake:
-                        raise TimeoutError("rdAccess v2 negotiation timed out")
-                    now = time.monotonic()
-                    if self.status and now >= report_at:
-                        self.status(self.ready.is_set())
-                        report_at = now + 0.5
-                    if self.version_seen and not self.ready.is_set() and now >= ping_at:
-                        channel.write(encode("attribute_request", attribute="speechSessionReady"))
-                        # NVDA usually becomes ready within milliseconds; back off after that.
-                        ping_at = now + (0.05 if now - opened < 1 else 0.25)
-                    if self.ready.is_set():
-                        if now - self.last_peer_reply > self.peer_timeout:
-                            raise PeerGone("RDP peer heartbeat expired")
-                        if now >= ping_at:
-                            channel.write(
-                                encode("attribute_request", attribute="speechSessionReady")
-                            )
-                            ping_at = now + 0.5
-                        while True:
-                            try:
-                                cmd = self.commands.get_nowait()
-                            except queue.Empty:
-                                break
-                            self._send(channel, cmd)
+                self._converse(channel, framer)
             except (OSError, ValueError, RuntimeError) as error:
                 gone = isinstance(error, PeerGone)
-                # Preserve the correlation before disconnect clears local state. The
-                # RDP transport may buffer writes during a transient network outage.
-                # Queue CANCEL before channel close so restored peers cannot retain
-                # the abandoned speech ahead of a new connection's utterances.
-                with self.lock:
-                    cancel_target = (
-                        self.utterance_id if self.active_correlated else self.last_cancel_id
-                    )
+                if isinstance(error, VersionMismatch):
+                    # The only peer text that is reported: a validated software name.
+                    print(f"orca-remote: {error}", file=sys.stderr, flush=True)
                 # Deliberately do not log peer payloads, text, or exception arguments.
-                self._disconnect()
             finally:
                 try:
-                    with self.lock:
-                        target = cancel_target
-                        if target is None:
-                            target = (
-                                self.utterance_id if self.active_correlated else self.last_cancel_id
-                            )
-                    if channel and target is not None:
-                        # A bounded correlated cancellation acknowledgement precedes channel close.
-                        # It cannot cancel a newer request belonging to the same client handler.
-                        # A peer known to be gone still gets the buffered CANCEL but cannot
-                        # acknowledge it; do not delay the reconnect by waiting for that.
-                        try:
-                            channel.write(encode("cancel", utterance=target))
-                            deadline = time.monotonic() + (0 if gone else 1)
-                            while time.monotonic() < deadline:
-                                data = channel.read(0.05)
-                                if data and any(
-                                    message.kind == "index"
-                                    and message.value == 0
-                                    and message.utterance == target
-                                    for message in decoder.feed(data)
-                                ):
-                                    break
-                        except (OSError, ValueError):
-                            pass
+                    spoken = self.unanswered
+                    if channel is not None and spoken is not None:
+                        # The RDP transport may buffer writes during a transient network
+                        # outage, so a restored peer cannot keep the abandoned speech
+                        # ahead of a new connection's utterances.
+                        with contextlib.suppress(OSError, ValueError):
+                            channel.write(encode_message(Cancel()))
                     self._disconnect()
+                    if channel is not None and spoken is not None and not gone:
+                        with contextlib.suppress(OSError, ValueError):
+                            self._await_end(channel, framer, spoken)
                 finally:
-                    if channel:
+                    if channel is not None:
                         channel.close()
             self.stopping.wait(0.5)
+
+    def _converse(self, channel: Channel, framer: Framer) -> None:
+        opened = time.monotonic()
+        ping_at = report_at = opened
+        while not self.stopping.is_set():
+            try:
+                data = self._read(channel, TICK)
+            except ConnectionError as error:
+                raise PeerGone("RDP peer disconnected") from error
+            if data:
+                self._feed(channel, framer, data)
+            now = time.monotonic()
+            if not self.peer_seen and now - opened > self.connect_timeout:
+                raise PeerGone("RDP pipe has no client")
+            if self.status and now >= report_at:
+                self.status(self.ready.is_set(), self.output_number)
+                report_at = now + 0.5
+            if not self.ready.is_set():
+                if now - opened > self.handshake_timeout:
+                    raise TimeoutError("the client offers no speech")
+                continue
+            if now - self.last_peer_message > self.peer_timeout:
+                raise PeerGone("RDP peer heartbeat expired")
+            if now >= ping_at:
+                channel.write(encode_message(Ping()))
+                ping_at = now + 0.5
+            self._send(channel)
+
+    def _await_end(self, channel: Channel, framer: Framer, utterance: int) -> None:
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            for frame in framer.feed(channel.read(0.05) or b""):
+                if isinstance(frame, JsonFrame):
+                    message = parse_client_message(frame.fields)
+                    if isinstance(message, Done) and message.utterance == utterance:
+                        return

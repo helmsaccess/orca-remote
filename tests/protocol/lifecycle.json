@@ -1,0 +1,159 @@
+{
+  "client": [
+    {"name": "cancel crosses the end", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "one"}]}, "speaks": ["one"]},
+      {"synthesizer": {"text": "one", "event": "end"}, "client": [{"type": "done", "utterance": 1, "reason": "end"}]},
+      {"host": {"type": "cancel"}, "silenced": true}
+    ]},
+    {"name": "cancel ends everything before it", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "one"}]}, "speaks": ["one"]},
+      {"host": {"type": "speak", "utterance": 2, "parts": [{"text": "two"}]}, "speaks": ["two"]},
+      {"host": {"type": "cancel"}, "silenced": true, "client": [{"type": "done", "utterance": 1, "reason": "cancelled"}, {"type": "done", "utterance": 2, "reason": "cancelled"}]},
+      {"host": {"type": "speak", "utterance": 3, "parts": [{"text": "three"}]}, "speaks": ["three"]},
+      {"synthesizer": {"text": "one", "event": "stopped"}},
+      {"synthesizer": {"text": "three", "event": "end"}, "client": [{"type": "done", "utterance": 3, "reason": "end"}]}
+    ]},
+    {"name": "cancel while an utterance is handed over in parts", "several_orders": true, "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "eins", "lang": "de"}, {"mark": 1}, {"text": "two", "lang": "en"}, {"mark": 2}, {"text": "drei", "lang": "de"}]}, "speaks": ["eins", "two", "drei"]},
+      {"host": {"type": "cancel"}, "silenced": true, "client": [{"type": "done", "utterance": 1, "reason": "cancelled"}]},
+      {"host": {"type": "speak", "utterance": 2, "parts": [{"mark": 1}, {"text": "new"}]}, "speaks": ["new"]},
+      {"synthesizer": {"text": "eins", "mark": 1}},
+      {"synthesizer": {"text": "eins", "event": "stopped"}},
+      {"synthesizer": {"text": "new", "mark": 1}, "client": [{"type": "progress", "utterance": 2, "mark": 1}]},
+      {"synthesizer": {"text": "new", "event": "end"}, "client": [{"type": "done", "utterance": 2, "reason": "end"}]}
+    ]},
+    {"name": "a part in the middle breaks off", "several_orders": true, "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "eins", "lang": "de"}, {"mark": 1}, {"text": "two", "lang": "en"}, {"mark": 2}, {"text": "drei", "lang": "de"}, {"mark": 3}]}, "speaks": ["eins", "two", "drei"]},
+      {"synthesizer": {"text": "eins", "event": "end"}, "client": [{"type": "progress", "utterance": 1, "mark": 1}]},
+      {"synthesizer": {"text": "two", "event": "stopped"}, "silenced": true, "client": [{"type": "done", "utterance": 1, "reason": "cancelled"}]},
+      {"synthesizer": {"text": "drei", "mark": 3}},
+      {"synthesizer": {"text": "drei", "event": "end"}}
+    ]},
+    {"name": "another program breaks off", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"mark": 1}, {"text": "one"}, {"mark": 2}]}, "speaks": ["one"]},
+      {"synthesizer": {"text": "one", "mark": 1}, "client": [{"type": "progress", "utterance": 1, "mark": 1}]},
+      {"synthesizer": {"text": "one", "event": "stopped"}, "silenced": true, "client": [{"type": "done", "utterance": 1, "reason": "cancelled"}]},
+      {"synthesizer": {"text": "one", "event": "stopped"}}
+    ]},
+    {"name": "nothing audible waits for the utterances before", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "one"}]}, "speaks": ["one"]},
+      {"host": {"type": "speak", "utterance": 2, "parts": [{"mark": 1}, {"mark": 2}]}},
+      {"host": {"type": "speak", "utterance": 3, "parts": [{"text": "three"}]}, "speaks": ["three"]},
+      {"synthesizer": {"text": "one", "event": "end"}, "client": [{"type": "done", "utterance": 1, "reason": "end"}, {"type": "done", "utterance": 2, "reason": "end"}]},
+      {"synthesizer": {"text": "three", "event": "end"}, "client": [{"type": "done", "utterance": 3, "reason": "end"}]}
+    ]},
+    {"name": "cancel of an utterance that only waits for the ones before", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "one"}]}, "speaks": ["one"]},
+      {"host": {"type": "speak", "utterance": 2, "parts": [{"mark": 1}]}},
+      {"host": {"type": "cancel"}, "silenced": true, "client": [{"type": "done", "utterance": 1, "reason": "cancelled"}, {"type": "done", "utterance": 2, "reason": "cancelled"}]}
+    ]},
+    {"name": "only marks", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"mark": 1}, {"text": " "}, {"mark": 2}]}, "client": [{"type": "done", "utterance": 1, "reason": "end"}]}
+    ]},
+    {"name": "the synthesizer leaves marks out", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"mark": 1}, {"text": "a"}, {"mark": 2}, {"text": "b"}, {"mark": 3}, {"text": "c"}, {"mark": 4}]}, "speaks": ["abc"]},
+      {"synthesizer": {"text": "abc", "mark": 2}, "client": [{"type": "progress", "utterance": 1, "mark": 2}]},
+      {"synthesizer": {"text": "abc", "event": "end"}, "client": [{"type": "done", "utterance": 1, "reason": "end"}]}
+    ]},
+    {"name": "cancel ends the pause", "steps": [
+      {"host": {"type": "pause", "on": true}},
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "one"}]}},
+      {"host": {"type": "cancel"}, "silenced": true, "client": [{"type": "done", "utterance": 1, "reason": "cancelled"}]},
+      {"host": {"type": "speak", "utterance": 2, "parts": [{"text": "two"}]}, "speaks": ["two"]}
+    ]},
+    {"name": "pause after a mark", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "a"}, {"mark": 1}, {"text": "b"}, {"mark": 2}, {"text": "c"}, {"mark": 3}, {"text": "d"}]}, "speaks": ["abcd"]},
+      {"synthesizer": {"text": "abcd", "mark": 1}, "client": [{"type": "progress", "utterance": 1, "mark": 1}]},
+      {"synthesizer": {"text": "abcd", "mark": 2}, "client": [{"type": "progress", "utterance": 1, "mark": 2}]},
+      {"host": {"type": "pause", "on": true}, "silenced": true},
+      {"host": {"type": "pause", "on": false}, "speaks_again": ["cd"]},
+      {"synthesizer": {"text": "cd", "mark": 3}, "client": [{"type": "progress", "utterance": 1, "mark": 3}]},
+      {"synthesizer": {"text": "cd", "event": "end"}, "client": [{"type": "done", "utterance": 1, "reason": "end"}]}
+    ]},
+    {"name": "nothing begins during a pause", "steps": [
+      {"host": {"type": "pause", "on": true}},
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "one"}]}},
+      {"host": {"type": "speak", "utterance": 2, "parts": [{"mark": 1}]}},
+      {"host": {"type": "pause", "on": false}, "speaks": ["one"]},
+      {"synthesizer": {"text": "one", "event": "end"}, "client": [{"type": "done", "utterance": 1, "reason": "end"}, {"type": "done", "utterance": 2, "reason": "end"}]}
+    ]},
+    {"name": "new output during an utterance", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "one"}]}, "speaks": ["one"]},
+      {"output": {"type": "output", "languages": ["fr"], "voices": [], "features": []}, "client": [{"type": "output", "languages": ["fr"], "voices": [], "features": []}]},
+      {"synthesizer": {"text": "one", "event": "end"}, "client": [{"type": "done", "utterance": 1, "reason": "end"}]}
+    ]},
+    {"name": "connection ends while speaking", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "one"}]}, "speaks": ["one"]},
+      {"closed": true, "silenced": true},
+      {"synthesizer": {"text": "one", "event": "stopped"}}
+    ]},
+    {"name": "connection ends during a pause", "steps": [
+      {"host": {"type": "speak", "utterance": 1, "parts": [{"text": "one"}]}, "speaks": ["one"]},
+      {"host": {"type": "pause", "on": true}, "silenced": true},
+      {"closed": true}
+    ]},
+    {"name": "ping", "steps": [
+      {"host": {"type": "ping"}, "client": [{"type": "pong"}]}
+    ]},
+    {"name": "utterance numbers ascend", "steps": [
+      {"host": {"type": "speak", "utterance": 2, "parts": [{"text": "two"}]}, "speaks": ["two"]},
+      {"host": {"type": "speak", "utterance": 2, "parts": [{"text": "two"}]}, "protocol_error": true}
+    ]},
+    {"name": "too many open utterances", "steps": [
+      {"repeat": 16, "host": {"type": "speak", "utterance": "#", "parts": [{"text": "text"}]}, "speaks": ["text"]},
+      {"host": {"type": "speak", "utterance": 17, "parts": [{"text": "text"}]}, "protocol_error": true}
+    ]}
+  ],
+  "host": [
+    {"name": "cancel crosses the end", "steps": [
+      {"speak": {"utterance": 1, "marks": ["a"]}},
+      {"cancel": true, "reports": ["begin", "stopped"]},
+      {"client": {"type": "done", "utterance": 1, "reason": "end"}}
+    ]},
+    {"name": "only marks, done at once", "steps": [
+      {"speak": {"utterance": 1, "marks": ["a", "b"]}},
+      {"client": {"type": "done", "utterance": 1, "reason": "end"}, "reports": ["begin", "mark a", "mark b", "end"]}
+    ]},
+    {"name": "the first and a middle mark are left out", "steps": [
+      {"speak": {"utterance": 1, "marks": ["a", "b", "c", "d"]}},
+      {"client": {"type": "progress", "utterance": 1, "mark": "b"}, "reports": ["begin", "mark a", "mark b"]},
+      {"client": {"type": "progress", "utterance": 1, "mark": "d"}, "reports": ["mark c", "mark d"]},
+      {"client": {"type": "done", "utterance": 1, "reason": "end"}, "reports": ["end"]}
+    ]},
+    {"name": "cancelled without a cancel", "steps": [
+      {"speak": {"utterance": 1, "marks": ["a", "b"]}},
+      {"client": {"type": "progress", "utterance": 1, "mark": "a"}, "reports": ["begin", "mark a"]},
+      {"client": {"type": "done", "utterance": 1, "reason": "cancelled"}, "reports": ["stopped"]},
+      {"speak": {"utterance": 2, "marks": []}},
+      {"client": {"type": "done", "utterance": 2, "reason": "end"}, "reports": ["begin", "end"]}
+    ]},
+    {"name": "late messages after a cancel", "steps": [
+      {"speak": {"utterance": 1, "marks": ["a", "b"]}},
+      {"cancel": true, "reports": ["begin", "stopped"]},
+      {"speak": {"utterance": 2, "marks": ["c"]}},
+      {"client": {"type": "progress", "utterance": 1, "mark": 2}},
+      {"client": {"type": "done", "utterance": 1, "reason": "cancelled"}},
+      {"client": {"type": "progress", "utterance": 2, "mark": "c"}, "reports": ["begin", "mark c"]},
+      {"client": {"type": "done", "utterance": 2, "reason": "end"}, "reports": ["end"]}
+    ]},
+    {"name": "same mark again", "steps": [
+      {"speak": {"utterance": 1, "marks": ["a", "b"]}},
+      {"client": {"type": "progress", "utterance": 1, "mark": "b"}, "reports": ["begin", "mark a", "mark b"]},
+      {"client": {"type": "progress", "utterance": 1, "mark": "a"}}
+    ]},
+    {"name": "mark that does not exist", "steps": [
+      {"speak": {"utterance": 1, "marks": ["a"]}},
+      {"client": {"type": "progress", "utterance": 1, "mark": 999}, "protocol_error": true}
+    ]},
+    {"name": "new output during an utterance", "steps": [
+      {"speak": {"utterance": 1, "marks": ["a"]}},
+      {"client": {"type": "output", "languages": [], "voices": [], "features": []}},
+      {"client": {"type": "done", "utterance": 1, "reason": "end"}, "reports": ["begin", "mark a", "end"]}
+    ]},
+    {"name": "connection ends while speaking", "steps": [
+      {"speak": {"utterance": 1, "marks": ["a", "b"]}},
+      {"client": {"type": "progress", "utterance": 1, "mark": "a"}, "reports": ["begin", "mark a"]},
+      {"closed": true, "reports": ["stopped"]}
+    ]}
+  ]
+}

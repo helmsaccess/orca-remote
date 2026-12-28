@@ -24,7 +24,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 PACKAGE = "orca_remote_control"
-SERVICE = "org.gnome.Orca1.Service"
 KEYSYM_INSERT, KEYSYM_SHIFT_L, KEYSYM_F12 = 0xFF63, 0xFFE1, 0xFFC9
 # The real module on a second synthetic peer stands in for a local synthesizer.
 LOCAL = "local-test"
@@ -54,10 +53,8 @@ class Peer:
     def _serve(self, conn: socket.socket) -> None:
         conn.sendall(
             b"\x11"
-            + b'{"type":"protocol_version","version":2}\n'
-            + b'{"type":"attribute_value","attribute":"speechUtteranceIds","value":true}\n'
-            + b'{"type":"attribute_value","attribute":"supportedCommands","value":[]}\n'
-            + b'{"type":"attribute_value","attribute":"speechSessionReady","value":true}\n'
+            + b'{"type":"protocol_version","version":4,"channel":"NVDA-SPEECH","software":"test peer"}\n'
+            + b'{"type":"output","languages":["de","en"],"voices":[],"features":["punctuation"]}\n'
         )
         data = bytearray()
         conn.settimeout(0.2)
@@ -76,16 +73,14 @@ class Peer:
                     message = json.loads(line)
                     if message.get("type") != "speak":
                         continue
-                    sequence = message["sequence"]
-                    self.texts.append("".join(x for x in sequence if isinstance(x, str)))
-                    for item in sequence:
-                        if isinstance(item, list) and item[0] == "IndexCommand":
-                            reply = {
-                                "type": "index",
-                                "index": item[1]["index"],
-                                "utterance": message.get("utterance"),
-                            }
-                            conn.sendall(json.dumps(reply).encode() + b"\n")
+                    parts = message["parts"]
+                    self.texts.append("".join(part.get("text", "") for part in parts))
+                    replies: list[dict[str, object]] = [
+                        {"type": "progress", "mark": part["mark"]} for part in parts if "mark" in part
+                    ]
+                    for reply in (*replies, {"type": "done", "reason": "end"}):
+                        reply["utterance"] = message["utterance"]
+                        conn.sendall(json.dumps(reply).encode() + b"\n")
 
     def close(self) -> None:
         self.stopped.set()
@@ -116,7 +111,17 @@ def read_line(stream_fd: int, timeout: float) -> str:
 
 
 class Session:
-    def __init__(self, root: Path, package: Path) -> None:
+    def __init__(self, root: Path, package: Path, program: str) -> None:
+        # The built package carries the installer, which knows how to ask an
+        # Orca build for its user directory and settings.
+        sys.path.insert(0, str(package / "_backend"))
+        from orca_remote.profile_restore import settings_root
+        from orca_remote.user_install import identify
+
+        orca = identify(program)
+        self.program = program
+        self.service = f"{orca.application_id}1.Service"
+        self.settings = settings_root(orca.application_id)
         self.root = root
         self.children: list[subprocess.Popen[bytes]] = []
         home = root / "home"
@@ -135,7 +140,7 @@ class Session:
             "GSETTINGS_BACKEND": "dconf",
             "GDK_BACKEND": "x11",
         }
-        self.extension = Path(self.env["XDG_DATA_HOME"]) / "orca/extensions" / PACKAGE
+        self.extension = Path(self.env["XDG_DATA_HOME"]) / orca.directory / "extensions" / PACKAGE
         shutil.copytree(package, self.extension)
         self.backend = self.extension / "_backend"
 
@@ -187,7 +192,7 @@ class Session:
         self.env["DISPLAY"] = ":" + read_line(read_fd, 10)
         directory = next(
             path
-            for path in ("/usr/libexec", "/usr/lib/at-spi2-core")
+            for path in ("/usr/libexec", "/usr/libexec/at-spi2", "/usr/lib/at-spi2-core")
             if Path(path, "at-spi-bus-launcher").exists()
         )
         self.spawn([f"{directory}/at-spi-bus-launcher", "--launch-immediately"])
@@ -257,7 +262,7 @@ class Session:
         return result.stdout.strip()
 
     def dconf(self, key: str) -> str:
-        return self.run(["dconf", "read", "/org/gnome/orca/default/" + key])
+        return self.run(["dconf", "read", self.settings + "default/" + key])
 
     def orca_property(self, module: str, name: str) -> str:
         return self.run(
@@ -266,7 +271,7 @@ class Session:
                 "call",
                 "--session",
                 "--dest",
-                SERVICE,
+                self.service,
                 "--object-path",
                 f"/org/gnome/Orca1/Service/{module}",
                 "--method",
@@ -334,16 +339,18 @@ class Session:
 
 
 def check(session: Session, remote: Peer, local: Peer, log: Path) -> None:
-    print("approve:", session.run(["orca", "--approve-extension", PACKAGE]))
+    print("approve:", session.run([session.program, "--approve-extension", PACKAGE]))
     session.focused_window()
     publisher = session.publisher()
-    orca = session.spawn(["orca", f"--debug-file={log}"])
-    wait_for("Orca D-Bus service", lambda: session.bus_has_owner(SERVICE), 60)
+    orca = session.spawn([session.program, f"--debug-file={log}"])
+    wait_for("Orca D-Bus service", lambda: session.bus_has_owner(session.service), 60)
 
     wait_for("NVDA speech selected", lambda: "'orca-remote'" in session.synthesizer(), 30)
     wait_for(
         "connection announced through NVDA",
-        lambda: any("NVDA speech connected" in text for text in remote.texts),
+        lambda: any(
+            "Speech of the connected computer is in use" in text for text in remote.texts
+        ),
         15,
     )
     assert session.dconf("speech/synthesizer") == "'orca-remote'"
@@ -432,6 +439,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, help="Built orca_remote_control")
     parser.add_argument("--keep", type=Path, help="Copy the Orca debug log here")
+    parser.add_argument(
+        "--orca", default="orca", metavar="PROGRAM", help="Orca program under test (default: orca)"
+    )
     helpers = parser.add_mutually_exclusive_group()
     helpers.add_argument("--window", action="store_true", help=argparse.SUPPRESS)
     helpers.add_argument("--publish-ready", type=Path, help=argparse.SUPPRESS)
@@ -450,12 +460,12 @@ def main() -> None:
         parser.error("--package is required")
     print(
         subprocess.run(
-            ["orca", "--version"], capture_output=True, text=True, timeout=30, check=True
+            [args.orca, "--version"], capture_output=True, text=True, timeout=30, check=True
         ).stdout.strip()
     )
     with tempfile.TemporaryDirectory(prefix="orca-remote-extension-") as name:
         root = Path(name)
-        session = Session(root, args.package.resolve())
+        session = Session(root, args.package.resolve(), args.orca)
         remote, local = Peer(root / "remote"), Peer(root / "local")
         log = root / "orca-debug.log"
         try:

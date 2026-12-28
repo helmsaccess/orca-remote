@@ -10,22 +10,32 @@ from collections.abc import Callable
 from typing import TextIO
 
 from .engine import Engine
-from .protocol import MAX_TEXT, ProtocolError
-from .runtime import RuntimeStatus
+from .host_speech import request
+from .runtime import GlobalValues, GlobalVoiceFile, RuntimeStatus
 from .transport import UnixTestChannel, XrdpChannel
 from .utterance import Part, parse
 from .voices import list_response
+from .wire import ProtocolError
+
+# Speech Dispatcher's LogLevel from which each utterance gets a line, without its text.
+UTTERANCE_LOG_LEVEL = 4
 
 
 class Module:
     def __init__(
-        self, source: TextIO, target: TextIO, factory: Callable[[Callable[[str], None]], Engine]
+        self,
+        source: TextIO,
+        target: TextIO,
+        factory: Callable[[Callable[[str], None]], Engine],
+        reference: Callable[[], GlobalValues | None] = lambda: None,
     ) -> None:
         self.source = source
         self.target = target
         self.output_lock = threading.RLock()
         self.engine = factory(self.emit)
+        self.reference = reference
         self.settings: dict[str, str] = {}
+        self.log_level = 0
 
     def emit(self, text: str) -> None:
         with self.output_lock:
@@ -34,19 +44,29 @@ class Module:
 
     def block(self) -> str:
         lines: list[str] = []
-        size = 0
         while True:
-            line = self.source.readline(MAX_TEXT + 2)
+            line = self.source.readline()
             if not line:
                 raise EOFError
             if line == ".\n":
                 return "\n".join(lines)
             if line.startswith(".."):
                 line = line[1:]
-            size += len(line.encode("utf-8"))
-            if size > MAX_TEXT:
-                raise ProtocolError("input block too large")
             lines.append(line.rstrip("\n"))
+
+    def speak(self, command: str, parts: list[Part]) -> str:
+        """The reply to Speech Dispatcher."""
+        output = self.engine.output
+        if output is None:
+            return "301 REMOTE UNAVAILABLE"
+        reference = self.reference() or GlobalValues()
+        wanted = request(command, parts, self.settings, output, reference)
+        number = self.engine.speak(wanted)
+        if number is None:
+            return "301 REMOTE UNAVAILABLE"
+        if self.log_level >= UTTERANCE_LOG_LEVEL:
+            print(f"orca-remote: utterance {number}: {wanted.note}", file=sys.stderr, flush=True)
+        return "200 OK SPEAKING"
 
     def run(self) -> None:
         if self.source.readline(64) != "INIT\n":
@@ -72,7 +92,7 @@ class Module:
                         and line.partition("=")[2].strip() == "server"
                         for line in block.splitlines()
                     ):
-                        # We send semantic output to NVDA, never PCM to Speech Dispatcher.
+                        # We send text to the client, never PCM to Speech Dispatcher.
                         # Reject its server-audio probe so it delivers module events directly.
                         self.emit("300 SERVER AUDIO NOT SUPPORTED")
                         continue
@@ -82,11 +102,14 @@ class Module:
                             if not sep or len(key) > 64 or len(value) > 256:
                                 raise ProtocolError("invalid setting")
                             self.settings[key] = value
+                    elif cmd == "LOGLEVEL":
+                        level = block.partition("=")[2].strip()
+                        self.log_level = int(level) if level.isdecimal() else 0
                     self.emit("203 OK SETTINGS RECEIVED")
                 elif cmd.startswith("LIST VOICES"):
                     with self.engine.lock:
-                        voices = self.engine.voices if self.engine.voice_selection else None
-                    self.emit(list_response(voices, cmd))
+                        output = self.engine.output
+                    self.emit(list_response(output, cmd))
                 elif cmd in ("SPEAK", "KEY", "CHAR", "SOUND_ICON"):
                     self.emit("202 OK RECEIVING MESSAGE")
                     text = self.block()
@@ -96,18 +119,12 @@ class Module:
                     if cmd == "CHAR" and text == "space":
                         text = " "
                     try:
-                        parts = [Part(text=text)] if cmd in ("CHAR", "KEY") else parse(text)
+                        parts = parse(text) if cmd == "SPEAK" else [Part(text=text)]
+                        # Serialize acceptance before worker callbacks can reach stdout.
+                        with self.engine.lock:
+                            self.emit(self.speak(cmd, parts))
                     except ProtocolError:
                         self.emit("301 UNSUPPORTED MESSAGE")
-                        continue
-                    # Serialize acceptance before worker callbacks can reach stdout.
-                    with self.engine.lock:
-                        settings = dict(self.settings)
-                        settings["_kind"] = cmd.lower()
-                        if cmd == "CHAR" or (cmd == "KEY" and len(text) == 1):
-                            settings["_character"] = "true"
-                        accepted = self.engine.speak(parts, settings)
-                        self.emit("200 OK SPEAKING" if accepted else "301 REMOTE UNAVAILABLE")
                 elif cmd in ("STOP", "PAUSE"):
                     self.engine.stop(paused=cmd == "PAUSE")
                 elif cmd == "QUIT":
@@ -149,11 +166,16 @@ def main() -> None:
         status = None if args.test_socket else RuntimeStatus()
     except (OSError, ValueError):
         status = None
+    try:
+        reference = GlobalVoiceFile()
+    except (OSError, ValueError):
+        reference = None
     with protocol_output() as output:
         Module(
             sys.stdin,
             output,
             lambda callback: Engine(factory, callback, status=status.publish if status else None),
+            reference.read if reference else lambda: None,
         ).run()
 
 

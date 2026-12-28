@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import queue
 import socket
@@ -11,7 +13,9 @@ from unittest.mock import patch
 
 from orca_remote.braille_engine import BrailleEngine
 from orca_remote.native_braille import NativeEndpoint
-from orca_remote.wire import encode
+from orca_remote.wire import PROTOCOL_VERSION, encode, software
+
+HELLO = encode("protocol_version", version=4, channel="NVDA-BRAILLE", software="NVDA test 1")
 
 
 class Peer:
@@ -36,7 +40,7 @@ class Peer:
         self.input.put(
             encode(
                 "attribute_value",
-                attribute="orcaBrailleDimensions",
+                attribute="displayDimensions",
                 value=[cells, 1] if cells else [0, 0],
             )
         )
@@ -49,11 +53,7 @@ class BrailleEngineTests(unittest.TestCase):
         self.peer = Peer()
         self.engine = BrailleEngine(lambda: self.peer, self.endpoint)
         self.engine.start()
-        self.peer.input.put(
-            b"\x11"
-            + encode("protocol_version", version=2, channel="NVDA-BRAILLE")
-            + encode("attribute_value", attribute="orcaBrailleInput", value=True)
-        )
+        self.peer.input.put(b"\x11" + HELLO)
 
     def tearDown(self):
         self.engine.close()
@@ -112,7 +112,7 @@ class BrailleEngineTests(unittest.TestCase):
         # Geometry and a key may arrive in one RDP read. The key must never
         # reach the old one-row device while its replacement is pending.
         self.peer.input.put(
-            encode("attribute_value", attribute="orcaBrailleDimensions", value=[40, 2])
+            encode("attribute_value", attribute="displayDimensions", value=[40, 2])
             + encode("braille_input", action="route", argument=79)
         )
         self.wait(lambda: self.engine.geometry == (40, 2))
@@ -136,20 +136,127 @@ class BrailleEngineTests(unittest.TestCase):
         self.assertEqual(b"K\x05\x4f\x00", second.recv(4))
         self.assertFalse(self.peer.closed)
 
-    def test_fragmented_legacy_size_attributes_do_not_override_atomic_geometry(self):
-        self.connect()
-        self.peer.input.put(encode("attribute_value", attribute="numCells", value=80))
-        self.peer.input.put(encode("attribute_value", attribute="numCols", value=80))
-        self.wait(lambda: self.peer.input.empty())
-        self.assertEqual((40, 1), self.engine.geometry)
-        self.assertEqual(40, self.endpoint.columns)
-        self.assertTrue(self.engine.ready.is_set())
+    def test_xon_is_answered_with_hello_and_the_state_of_the_client_is_awaited(self):
+        self.wait(lambda: self.engine.version_seen)
+        time.sleep(0.1)
+        self.assertEqual(1, len(self.peer.sent))
+        self.assertEqual(
+            {
+                "type": "protocol_version",
+                "version": PROTOCOL_VERSION,
+                "channel": "NVDA-BRAILLE",
+                "software": software(),
+            },
+            self.peer.sent[0],
+        )
 
-    def test_legacy_framed_request_is_answered_in_json(self):
-        answer = {"type": "attribute_value", "attribute": "timeSinceInput", "value": 0}
-        self.peer.input.put(b"B@\x10\x00`timeSinceInput`")
-        self.wait(lambda: answer in self.peer.sent)
+    def test_dimensions_request_is_repeated_as_heartbeat(self):
+        request = {"type": "attribute_request", "attribute": "displayDimensions"}
+        self.peer.dimensions(0)
+        self.wait(lambda: self.peer.sent.count(request) >= 2)
+
+    def test_only_the_server_hello_is_sent_before_the_client_hello(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        peer = Peer()
+        engine = BrailleEngine(lambda: peer, NativeEndpoint(Path(work.name), ":99"))
+        engine.start()
+        self.addCleanup(engine.close)
+        peer.input.put(b"\x11")
+        self.wait(lambda: len(peer.sent) >= 1)
+        time.sleep(0.1)
+        self.assertEqual(["protocol_version"], [msg["type"] for msg in peer.sent])
+
+    def test_requests_are_answered_in_json(self):
+        for attribute, value in (
+            ("brailleInputForms", ["action"]),
+            ("timeSinceInput", 0),
+            ("capsLockToggle", None),
+        ):
+            with self.subTest(attribute=attribute):
+                answer = {"type": "attribute_value", "attribute": attribute, "value": value}
+                self.peer.input.put(encode("attribute_request", attribute=attribute))
+                self.wait(lambda answer=answer: answer in self.peer.sent)
         self.assertFalse(self.peer.closed)
+
+    def test_unknown_attribute_request_closes_the_peer(self):
+        self.peer.input.put(encode("attribute_request", attribute="supportedSettings"))
+        self.wait(lambda: self.peer.closed)
+
+    def test_client_state_is_accepted_and_unknown_or_retired_attributes_are_rejected(self):
+        self.connect()
+        for attribute, value in (
+            ("gestureMap", ["GlobalGestureMap", {}]),
+            ("supportedSettings", []),
+        ):
+            self.peer.input.put(encode("attribute_value", attribute=attribute, value=value))
+        self.wait(lambda: self.peer.input.empty())
+        time.sleep(0.05)
+        self.assertFalse(self.peer.closed)
+        self.assertTrue(self.engine.ready.is_set())
+        self.peer.input.put(encode("attribute_value", attribute="numCells", value=80))
+        self.wait(lambda: self.peer.closed)
+
+    def test_gesture_form_closes_the_peer_and_never_reaches_the_driver(self):
+        native = self.connect()
+        gesture = {
+            "source": "br(test)",
+            "id": "routing",
+            "routingIndex": 3,
+            "model": None,
+            "dots": 0,
+            "space": False,
+        }
+        self.peer.input.put(encode("braille_input", gesture=gesture))
+        self.wait(lambda: self.peer.closed)
+        self.assertEqual(b"", native.recv(4))
+
+    def test_message_before_the_client_hello_closes_the_peer(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        peer = Peer()
+        engine = BrailleEngine(lambda: peer, NativeEndpoint(Path(work.name), ":99"))
+        engine.start()
+        self.addCleanup(engine.close)
+        peer.input.put(
+            b"\x11" + encode("attribute_value", attribute="displayDimensions", value=[40, 1])
+        )
+        self.wait(lambda: peer.closed)
+        self.assertFalse(engine.negotiated)
+
+    def test_hello_for_another_channel_closes_the_peer(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        peer = Peer()
+        engine = BrailleEngine(lambda: peer, NativeEndpoint(Path(work.name), ":99"))
+        engine.start()
+        self.addCleanup(engine.close)
+        peer.input.put(
+            b"\x11" + encode("protocol_version", version=4, channel="NVDA-SPEECH", software="x")
+        )
+        self.wait(lambda: peer.closed)
+        self.assertFalse(engine.version_seen)
+
+    def test_version_mismatch_closes_the_peer_and_reports_both_versions(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        peer = Peer()
+        engine = BrailleEngine(lambda: peer, NativeEndpoint(Path(work.name), ":99"))
+        engine.start()
+        self.addCleanup(engine.close)
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            peer.input.put(
+                b"\x11"
+                + encode(
+                    "protocol_version", version=3, channel="NVDA-BRAILLE", software="rdAccess 2.0"
+                )
+            )
+            self.wait(lambda: peer.closed)
+        self.assertFalse(engine.negotiated)
+        self.assertIn("rdAccess 2.0", error.getvalue())
+        self.assertIn("protocol 3", error.getvalue())
+        self.assertIn("expects 4", error.getvalue())
 
     def test_disconnect_closes_native_device_and_discards_readiness(self):
         native = self.connect()
@@ -226,9 +333,8 @@ class NativeWakeTests(unittest.TestCase):
             started = time.monotonic()
             peer.remote.sendall(
                 b"\x11"
-                + encode("protocol_version", version=2, channel="NVDA-BRAILLE")
-                + encode("attribute_value", attribute="orcaBrailleInput", value=True)
-                + encode("attribute_value", attribute="orcaBrailleDimensions", value=[2, 1])
+                + HELLO
+                + encode("attribute_value", attribute="displayDimensions", value=[2, 1])
             )
             self.assertTrue(engine.peer_ready.wait(1))
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as native:

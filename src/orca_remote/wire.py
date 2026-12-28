@@ -1,26 +1,38 @@
-"""Shared bounded wire framing; no reconstruction of remote Python objects."""
+"""Shared bounded JSON Lines framing of the protocol (docs/protokoll.md)."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Literal
 
+PROTOCOL_VERSION = 4
 MAX_FRAME = 262144
 MAX_TEXT = 65536
+SPEECH_CHANNEL = "NVDA-SPEECH"
+BRAILLE_CHANNEL = "NVDA-BRAILLE"
+MAX_UTTERANCE = 2147483646
+MAX_CELLS = 512
+MAX_ROWS = 16
 
 
 class ProtocolError(ValueError):
     """Invalid peer data. Exception arguments never contain payloads."""
 
 
-def encode(kind: str, **fields: object) -> bytes:
+def encode(kind: str, /, **fields: object) -> bytes:
     data = (
         json.dumps({"type": kind, **fields}, ensure_ascii=False, allow_nan=False).encode() + b"\n"
     )
     if len(data) > MAX_FRAME:
         raise ProtocolError("outbound frame too large")
     return data
+
+
+def require_fields(obj: dict[str, object], *names: str) -> None:
+    """Refuses a message with a missing or an unknown field."""
+    if set(obj) != {"type", *names}:
+        raise ProtocolError("missing or unknown field")
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -42,80 +54,124 @@ class ControlFrame:
 
 
 @dataclass(frozen=True)
-class LegacyFrame:
-    command: int
-    payload: bytes
-
-
-@dataclass(frozen=True)
 class JsonFrame:
     fields: dict[str, object]
 
 
-Frame = ControlFrame | LegacyFrame | JsonFrame
+Frame = ControlFrame | JsonFrame
 
 
-def legacy_attribute(frame: LegacyFrame) -> tuple[Literal["version", "request"], int | str] | None:
-    """Decode the legacy attribute frames a client may send before it switches to JSON."""
-    if frame.command != ord("@") or not frame.payload.startswith(b"`"):
-        raise ProtocolError("legacy data is not supported")
-    key, separator, value = frame.payload[1:].partition(b"`")
-    if not separator:
-        raise ProtocolError("invalid legacy attribute")
-    if not value:
-        # An empty value is a request. The client asks once and never repeats it.
-        if len(key) > 64 or not key.isascii():
-            raise ProtocolError("invalid legacy attribute")
-        return "request", key.decode("ascii")
-    if key == b"protocolVersion":
-        if len(value) != 1 or value[0] < 2:
-            raise ProtocolError("RDAccess v2 required")
-        return "version", value[0]
-    # In particular, never unpickle gesture maps, settings or model metadata.
-    return None
+@dataclass(frozen=True)
+class Hello:
+    """The peer's protocol_version message, validated against this channel."""
+
+    software: str
+
+
+class VersionMismatch(ProtocolError):
+    """The peer speaks another protocol version.
+
+    ``peer`` is the validated software text of the peer and ``peer_version`` its
+    protocol version; both are None for a peer of an earlier protocol which
+    names neither.  The message names both sides and both versions.
+    """
+
+    def __init__(self, peer: str | None = None, peer_version: int | None = None) -> None:
+        self.peer = peer
+        self.peer_version = peer_version
+        shown = "?" if peer_version is None else peer_version
+        super().__init__(
+            f"remote session refused: peer {peer or '(unnamed)'} speaks protocol {shown}, "
+            f"{software()} expects {PROTOCOL_VERSION}"
+        )
+
+    @property
+    def peer_is_newer(self) -> bool:
+        return self.peer_version is not None and self.peer_version > PROTOCOL_VERSION
+
+
+def software() -> str:
+    from . import __version__
+
+    return f"Orca Remote {__version__}"
+
+
+def hello(channel: str) -> bytes:
+    return encode(
+        "protocol_version", version=PROTOCOL_VERSION, channel=channel, software=software()
+    )
+
+
+def parse_hello(obj: dict[str, object], channel: str) -> Hello:
+    """Validate the first message of a connection; there is no negotiation."""
+    if obj.get("type") != "protocol_version":
+        raise VersionMismatch()
+    peer = obj.get("software")
+    if not (isinstance(peer, str) and 0 < len(peer) <= 128 and peer.isprintable()):
+        peer = None
+    version = obj.get("version")
+    if type(version) is not int or version != PROTOCOL_VERSION:
+        raise VersionMismatch(peer, version if type(version) is int else None)
+    require_fields(obj, "version", "channel", "software")
+    if peer is None:
+        raise ProtocolError("invalid peer software")
+    if obj.get("channel") != channel:
+        raise ProtocolError("protocol_version for another channel")
+    return Hello(peer)
 
 
 class Framer:
-    def __init__(self, driver: Literal["S", "B"]) -> None:
-        self.driver = ord(driver)
-        self.buffer = bytearray()
+    """Splits the byte stream into transport control bytes and JSON objects."""
 
-    def feed(self, data: bytes) -> list[Frame]:
-        if len(self.buffer) + len(data) > MAX_FRAME:
-            raise ProtocolError("receive buffer too large")
+    def __init__(self) -> None:
+        self.buffer = bytearray()
+        self._before_first_object = True
+
+    def feed(self, data: bytes) -> Iterator[Frame]:
+        """Each frame is given out before the next one is read, so an invalid line does not
+        hide the ones before it.
+        """
         self.buffer.extend(data)
-        out: list[Frame] = []
         while self.buffer:
-            first = self.buffer[0]
-            if first in (10, 13, 17, 19):
-                del self.buffer[0]
-                if first in (17, 19):
-                    out.append(ControlFrame(first == 17))
-            elif first == self.driver:
-                if len(self.buffer) < 4:
-                    break
-                size = int.from_bytes(self.buffer[2:4], "little")
-                if len(self.buffer) < size + 4:
-                    break
-                out.append(LegacyFrame(self.buffer[1], bytes(self.buffer[4 : size + 4])))
-                del self.buffer[: size + 4]
-            elif first == ord("{"):
-                end = self.buffer.find(b"\n")
-                if end < 0:
-                    break
-                line = bytes(self.buffer[:end])
-                del self.buffer[: end + 1]
-                try:
-                    value = json.loads(
-                        line.decode("utf-8"),
-                        object_pairs_hook=_unique,
-                        parse_constant=_invalid_constant,
-                    )
-                except (ValueError, UnicodeError, RecursionError) as error:
-                    raise ProtocolError("invalid JSON") from error
-                if not isinstance(value, dict):
-                    raise ProtocolError("expected object")
-                out.append(JsonFrame(value))
-            else:
-                raise ProtocolError("unsupported framing")
-        return out
+            try:
+                frame = self._next()
+            except ProtocolError as error:
+                if self._before_first_object:
+                    # The first object is the peer's protocol_version.  A peer that frames
+                    # differently (such as one speaking an earlier protocol) is told apart
+                    # from a defective one, so that the refusal names the versions.
+                    raise VersionMismatch() from error
+                raise
+            if frame is None:
+                return
+            if isinstance(frame, JsonFrame):
+                self._before_first_object = False
+            yield frame
+
+    def _next(self) -> Frame | None:
+        """Takes one frame from the buffer; None if its end is still missing."""
+        first = self.buffer[0]
+        if first in (17, 19):
+            del self.buffer[0]
+            return ControlFrame(first == 17)
+        if first != ord("{"):
+            raise ProtocolError("unsupported framing")
+        # The limit is one of the line, however the reads divide the stream.
+        end = self.buffer.find(b"\n", 0, MAX_FRAME)
+        if end < 0:
+            if len(self.buffer) >= MAX_FRAME:
+                raise ProtocolError("line too long")
+            return None
+        line = bytes(self.buffer[:end])
+        del self.buffer[: end + 1]
+        try:
+            value = json.loads(
+                line.decode("utf-8"),
+                object_pairs_hook=_unique,
+                parse_constant=_invalid_constant,
+            )
+        except (ValueError, UnicodeError, RecursionError) as error:
+            raise ProtocolError("invalid JSON") from error
+        if not isinstance(value, dict):
+            raise ProtocolError("expected object")
+        return JsonFrame(value)

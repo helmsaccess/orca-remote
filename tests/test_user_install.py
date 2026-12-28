@@ -4,8 +4,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -16,10 +18,16 @@ from orca_remote.user_install import (
     BEGIN,
     Installer,
     Layout,
+    Orca,
     approve,
+    client_role_supported,
     has_explicit_modules,
+    identify,
+    identify_all,
     orca_version,
     prerequisites,
+    restore_orca_profiles,
+    selected_programs,
     verified_orca,
 )
 
@@ -42,6 +50,9 @@ class UserInstallerTests(unittest.TestCase):
         self.source = self.home / "payload"
         self.source.mkdir()
         (self.source / "__init__.py").write_text('VERSION = "test"\n')
+        self.session_source = self.home / "orca_remote_session"
+        self.session_source.mkdir()
+        (self.session_source / "__init__.py").write_text('VERSION = "test"\n')
         self.calls = []
         self.installer = Installer(self.layout, self.calls.append)
 
@@ -86,6 +97,34 @@ class UserInstallerTests(unittest.TestCase):
         self.assertFalse(self.layout.receipt.exists())
         self.assertEqual([False, False, True], self.calls)
         self.installer.install(self.source)
+
+    def test_session_package_installed_tracked_and_removed(self):
+        (self.session_source / "session_keys.py").write_text("# flat module\n")
+        self.installer.install(self.source)
+        self.assertTrue((self.layout.session_package / "session_keys.py").is_file())
+        files = json.loads(self.layout.receipt.read_text())["files"]
+        self.assertIn(str(self.layout.session_package / "__init__.py"), files)
+        self.assertIn(str(self.layout.package / "__init__.py"), files)
+        receipt = self.layout.receipt.read_bytes()
+        self.installer.install(self.source)
+        self.assertEqual(receipt, self.layout.receipt.read_bytes())
+        self.installer.uninstall()
+        self.assertFalse(self.layout.session_package.exists())
+        self.assertFalse(self.layout.package.exists())
+        self.assertFalse(self.layout.receipt.exists())
+
+    def test_payload_without_session_package_refused(self):
+        shutil.rmtree(self.session_source)
+        with self.assertRaisesRegex(ValueError, "Unvollständiges"):
+            self.installer.install(self.source)
+        self.assertFalse(self.layout.receipt.exists())
+
+    def test_session_package_with_unmanaged_files_refused(self):
+        self.layout.session_package.mkdir(parents=True)
+        (self.layout.session_package / "foreign.py").write_text("x")
+        (self.layout.session_package / "link").symlink_to("foreign.py")
+        with self.assertRaisesRegex(ValueError, "Unverwaltetes"):
+            self.installer.install(self.source)
 
     def test_import_caches_in_payload_are_not_installed(self):
         cache = self.source / "__pycache__/__init__.cpython-313.pyc"
@@ -292,25 +331,271 @@ class UserInstallerTests(unittest.TestCase):
             self.installer.install(self.source)
 
 
+class OrcaProgramInstallTests(unittest.TestCase):
+    """Installation for an Orca build with its own program name, next to Orca."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.home = Path(self.temporary.name)
+        patcher = patch.object(Path, "home", return_value=self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (self.home / "speechd.conf").write_text('DefaultModule "espeak-ng"\n')
+        self.source = self.home / "payload"
+        self.source.mkdir()
+        (self.source / "__init__.py").write_text('VERSION = "test"\n')
+        session = self.home / "orca_remote_session"
+        session.mkdir()
+        (session / "__init__.py").write_text('VERSION = "test"\n')
+
+    def installer(self, *programs: str) -> Installer:
+        layout = Layout(
+            self.home / ".local/share",
+            self.home / ".config",
+            self.home / ".local/state",
+            self.home / "speechd.conf",
+            programs,
+        )
+        installer = Installer(layout, lambda remove: None)
+        installer.programs = programs
+        return installer
+
+    def test_both_packages_installed_for_every_program_and_removed(self):
+        installer = self.installer("orca", "orca-next")
+        installer.install(self.source)
+        data = self.home / ".local/share"
+        extensions = [data / name / "extensions" for name in installer.programs]
+        for directory in extensions:
+            self.assertTrue((directory / "orca_remote_control/__init__.py").is_file())
+            self.assertTrue((directory / "orca_remote_session/__init__.py").is_file())
+        # One Speech Dispatcher module serves all of them, from the first program's package.
+        self.assertIn(
+            str(extensions[0] / "orca_remote_control/_backend"),
+            installer.layout.wrapper.read_text(),
+        )
+        receipt = json.loads(installer.layout.receipt.read_text())
+        self.assertEqual(["orca", "orca-next"], receipt["programs"])
+        self.assertEqual(("orca", "orca-next"), installer.recorded_programs())
+        receipt = installer.layout.receipt.read_bytes()
+        installer.install(self.source)
+        self.assertEqual(receipt, installer.layout.receipt.read_bytes())
+        installer.uninstall()
+        for directory in extensions:
+            self.assertFalse((directory / "orca_remote_control").exists())
+            self.assertFalse((directory / "orca_remote_session").exists())
+        self.assertFalse(installer.layout.receipt.exists())
+
+    def test_program_added_to_an_installation(self):
+        first = self.installer("orca")
+        first.install(self.source)
+        wrapper = first.layout.wrapper.read_bytes()
+        both = self.installer("orca", "orca-next")
+        both.install(self.source)
+        self.assertTrue(both.layout.extension("orca-next", "orca_remote_session").is_dir())
+        self.assertEqual(wrapper, both.layout.wrapper.read_bytes())
+        both.uninstall()
+        self.assertFalse(both.layout.extension("orca", "orca_remote_control").exists())
+        self.assertFalse(both.layout.extension("orca-next", "orca_remote_control").exists())
+
+    def test_unmanaged_copy_in_the_directory_of_an_added_program_refused(self):
+        self.installer("orca").install(self.source)
+        both = self.installer("orca", "orca-next")
+        copy = both.layout.extension("orca-next", "orca_remote_control")
+        copy.mkdir(parents=True)
+        (copy / "__init__.py").write_text("copied by hand\n")
+        receipt = both.layout.receipt.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Unverwaltetes"):
+            both.install(self.source)
+        self.assertEqual("copied by hand\n", (copy / "__init__.py").read_text())
+        self.assertEqual(receipt, both.layout.receipt.read_bytes())
+
+    def test_receipt_without_programs_is_an_installation_for_orca(self):
+        installer = self.installer("orca")
+        installer.install(self.source)
+        receipt = json.loads(installer.layout.receipt.read_text())
+        del receipt["programs"]
+        installer.layout.receipt.write_text(json.dumps(receipt))
+        self.assertEqual(("orca",), installer.recorded_programs())
+        receipt["programs"] = ["orca", "../other"]
+        installer.layout.receipt.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, "Orca-Programme"):
+            installer.recorded_programs()
+
+    def test_no_installation_records_no_programs(self):
+        self.assertIsNone(self.installer("orca").recorded_programs())
+
+
+class ProgramSelectionTests(unittest.TestCase):
+    def test_default_is_the_installation_then_orca(self):
+        self.assertEqual(("orca",), selected_programs(None, None))
+        self.assertEqual(("orca", "orca-next"), selected_programs(None, ("orca", "orca-next")))
+        self.assertEqual(("orca-next",), selected_programs(["orca-next", "orca-next"], None))
+
+    def test_programs_are_added_after_those_of_the_installation(self):
+        self.assertEqual(
+            ("orca", "orca-next"), selected_programs(["orca-next", "orca"], ("orca",))
+        )
+
+    def test_leaving_out_an_installed_program_refused(self):
+        with self.assertRaisesRegex(ValueError, "auch für orca installiert.*--uninstall"):
+            selected_programs(["orca-next"], ("orca",))
+
+    def test_program_names_are_plain_names(self):
+        for name in ("../orca", "/usr/bin/orca", "", "-x", "a b"):
+            with self.assertRaisesRegex(ValueError, "Ungültiger Name"):
+                selected_programs([name], None)
+
+
+class OrcaIdentityTests(unittest.TestCase):
+    def launcher(self, directory: str, platform: str | None, name: str = "orca-next") -> str:
+        modules = Path(directory, "site")
+        (modules / "orca").mkdir(parents=True)
+        (modules / "orca/__init__.py").write_text("")
+        if platform is not None:
+            (modules / "orca/orca_platform.py").write_text(platform)
+        launcher = Path(directory, "bin", name)
+        launcher.parent.mkdir()
+        launcher.write_text(f'#!{sys.executable}\nimport sys\n\nsys.path.insert(1, "{modules}")\n')
+        launcher.chmod(0o700)
+        return str(launcher)
+
+    def identify(self, platform: str | None, name: str = "orca-next") -> Orca:
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = self.launcher(directory, platform, name)
+            with patch("orca_remote.user_install.shutil.which", return_value=launcher):
+                return identify(name)
+
+    def test_build_with_its_own_name_reports_directory_settings_and_schemas(self):
+        self.assertEqual(
+            Orca(
+                "orca-next",
+                "orca-next",
+                "org.example.Orca-Next",
+                "/opt/next/share/glib-2.0/schemas",
+            ),
+            self.identify(
+                'package = "orca-next"\napplication_id = "org.example.Orca-Next"\n'
+                'datadir = "/opt/next/share"\n'
+            ),
+        )
+
+    def test_orca_without_these_values_is_the_distribution_orca(self):
+        platform = 'package = "orca"\ndatadir = "/usr/share"\n'
+        self.assertEqual(Orca(), self.identify(platform, "orca"))
+
+    def test_unrecognized_launcher_is_orca_only_under_that_name(self):
+        self.assertEqual(Orca(), self.identify(None, "orca"))
+        with self.assertRaisesRegex(RuntimeError, "nicht gefunden oder nicht erkannt: orca-next"):
+            self.identify(None)
+        with (
+            patch("orca_remote.user_install.shutil.which", return_value=None),
+            self.assertRaisesRegex(RuntimeError, "nicht gefunden"),
+        ):
+            identify("orca-next")
+
+    def test_unexpected_values_refused(self):
+        for platform in (
+            'package = "../x"\napplication_id = "org.example.Next"\ndatadir = "/opt/share"\n',
+            'package = "next"\napplication_id = "next"\ndatadir = "/opt/share"\n',
+            'package = "next"\napplication_id = "org.example.Next"\ndatadir = "share"\n',
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Unerwartete Angaben"):
+                self.identify(platform)
+
+    def test_two_programs_with_one_directory_refused(self):
+        with (
+            patch("orca_remote.user_install.identify", return_value=Orca("x", "orca")),
+            self.assertRaisesRegex(ValueError, "dasselbe Benutzerverzeichnis"),
+        ):
+            identify_all(["orca", "orca-next"])
+
+    def test_profiles_of_every_program_restored_and_undone_together(self):
+        events = []
+
+        def restore(application_id, schema_directory):
+            if application_id == "fails":
+                raise RuntimeError("test failure")
+            events.append(("restore", application_id, schema_directory))
+            return lambda: events.append(("undo", application_id))
+
+        first, second = Orca(), Orca("orca-next", "orca-next", "org.example.Next", "/schemas")
+        with patch("orca_remote.profile_restore.restore_user_profiles", restore):
+            restore_orca_profiles([first, second])()
+            self.assertEqual(
+                [
+                    ("restore", "org.gnome.Orca", None),
+                    ("restore", "org.example.Next", "/schemas"),
+                    ("undo", "org.example.Next"),
+                    ("undo", "org.gnome.Orca"),
+                ],
+                events,
+            )
+            events.clear()
+            with self.assertRaisesRegex(RuntimeError, "test failure"):
+                restore_orca_profiles([first, Orca("f", "f", "fails")])
+            self.assertEqual(
+                [("restore", "org.gnome.Orca", None), ("undo", "org.gnome.Orca")], events
+            )
+
+
 class ApprovalTests(unittest.TestCase):
-    def run_approval(self, remove: bool) -> list[list[str]]:
+    def run_approval(self, remove: bool, orcas: tuple[Orca, ...] = (Orca(),)) -> list[list[str]]:
         calls: list[list[str]] = []
 
         def run(command, **kwargs):
             calls.append(command)
             return subprocess.CompletedProcess(command, 0)
 
-        with patch("subprocess.run", run):
-            approve(remove)
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory) / "data"
+            for orca in orcas:
+                for name in self.installed:
+                    (data / orca.directory / "extensions" / name).mkdir(parents=True)
+            with (
+                patch.dict("os.environ", {"XDG_DATA_HOME": str(data)}),
+                patch("subprocess.run", run),
+            ):
+                approve(remove, orcas)
         return calls
+
+    installed = ("orca_remote_control", "orca_remote_session")
 
     def test_install_approves(self):
         self.assertEqual(
-            self.run_approval(False), [["orca", "--approve-extension", "orca_remote_control"]]
+            self.run_approval(False),
+            [
+                ["orca", "--approve-extension", "orca_remote_control"],
+                ["orca", "--approve-extension", "orca_remote_session"],
+            ],
+        )
+
+    def test_every_program_approves_the_packages_in_its_own_directory(self):
+        self.assertEqual(
+            self.run_approval(False, (Orca(), Orca("orca-next", "next-data"))),
+            [
+                ["orca", "--approve-extension", "orca_remote_control"],
+                ["orca", "--approve-extension", "orca_remote_session"],
+                ["orca-next", "--approve-extension", "orca_remote_control"],
+                ["orca-next", "--approve-extension", "orca_remote_session"],
+            ],
         )
 
     def test_removal_succeeds_after_revocation_in_orca_preferences(self):
         # Orca's --revoke-extension exits with 1 for an extension that is not approved.
+        self.assertEqual(
+            self.run_approval(True),
+            [
+                ["orca", "--approve-extension", "orca_remote_control"],
+                ["orca", "--revoke-extension", "orca_remote_control"],
+                ["orca", "--approve-extension", "orca_remote_session"],
+                ["orca", "--revoke-extension", "orca_remote_session"],
+            ],
+        )
+
+
+    def test_removal_leaves_out_a_package_an_earlier_release_did_not_install(self):
+        self.installed = ("orca_remote_control",)
         self.assertEqual(
             self.run_approval(True),
             [
@@ -330,6 +615,29 @@ class OrcaVersionTests(unittest.TestCase):
             orca_version("Orca version 51.2 (rev 1a2b3c), AT-SPI2 version: 2.58.1\n"), "51.2"
         )
         self.assertIsNone(orca_version("orca: command failed\n"))
+
+    def test_version_of_a_build_with_its_own_display_name(self):
+        self.assertEqual(
+            orca_version("Orca SE version 52.alpha, AT-SPI2 version: 2.62.2, Session: tty\n"),
+            "52.alpha",
+        )
+        self.assertIsNone(orca_version("Orca, AT-SPI2 version: 2.62.2\n"))
+
+    def test_version_checked_for_the_named_program(self):
+        output = "Orca Next version 50.1, AT-SPI2 version: 2.51.0\n"
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+
+        with (
+            patch("platform.machine", return_value="x86_64"),
+            patch("subprocess.run", run),
+            self.assertRaisesRegex(RuntimeError, r"orca-next 50\.1 \(geprüft"),
+        ):
+            prerequisites((Orca("orca-next", "orca-next"),))
+        self.assertEqual([["orca-next", "--version"]], commands)
 
     def test_only_verified_versions_accepted(self):
         for version in ("51.0", "51.1", "51.2", "52.alpha"):
@@ -373,13 +681,27 @@ class StandaloneBootstrapTests(unittest.TestCase):
         return data
 
     def test_verified_payload_only(self):
-        data = self.archive({"orca_remote_control/_backend/orca_remote/user_install.py": b"# test"})
+        data = self.archive(
+            {
+                "orca_remote_control/_backend/orca_remote/user_install.py": b"# test",
+                "orca_remote_session/__init__.py": b"# test",
+            }
+        )
         with tempfile.TemporaryDirectory() as directory:
             package = self.bootstrap.unpack(data, Path(directory))
             self.assertTrue((package / "_backend/orca_remote/user_install.py").is_file())
+            self.assertTrue((package.parent / "orca_remote_session/__init__.py").is_file())
             self.bootstrap.ARCHIVE_SHA256 = "0" * 64
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 self.bootstrap.unpack(data, Path(directory))
+
+    def test_payload_without_session_package_refused(self):
+        data = self.archive({"orca_remote_control/_backend/orca_remote/user_install.py": b"# test"})
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            self.assertRaisesRegex(ValueError, "Sitzungspaket"),
+        ):
+            self.bootstrap.unpack(data, Path(directory))
 
     def test_path_traversal_refused_before_extracting(self):
         data = self.archive({"../outside": b"bad"})
@@ -404,3 +726,26 @@ class StandaloneBootstrapTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClientRoleCheckTests(unittest.TestCase):
+    def check(self, signature: str) -> bool | None:
+        with tempfile.TemporaryDirectory() as directory:
+            modules = Path(directory, "site")
+            (modules / "orca").mkdir(parents=True)
+            (modules / "orca/__init__.py").write_text("")
+            (modules / "orca/command.py").write_text(
+                f"class KeyboardCommand:\n    def __init__(self, {signature}): pass\n"
+            )
+            launcher = Path(directory, "bin/orca")
+            launcher.parent.mkdir()
+            launcher.write_text(
+                f"#!{sys.executable}\nimport sys\n\nsys.path.insert(1, \"{modules}\")\n"
+            )
+            launcher.chmod(0o700)
+            with patch("orca_remote.user_install.shutil.which", return_value=str(launcher)):
+                return client_role_supported()
+
+    def test_the_orca_on_path_is_asked_for_commands_in_sleep_mode(self):
+        self.assertTrue(self.check("name, available_in_sleep_mode=False"))
+        self.assertFalse(self.check("name"))

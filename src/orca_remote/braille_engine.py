@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import select
+import sys
 import threading
 import time
 from collections.abc import Callable
 from subprocess import TimeoutExpired
 
-from .braille_protocol import CHANNEL, Decoder, Input, Message
+from .braille_protocol import Decoder, Input, Message
 from .native_braille import NativeEndpoint
 from .transport import Channel, Selectable
-from .wire import encode
+from .wire import BRAILLE_CHANNEL as CHANNEL
+from .wire import ProtocolError, VersionMismatch, encode, hello
 
 Geometry = tuple[int, int]
 ServiceTick = Callable[[Geometry | None, bool], bool]
@@ -40,8 +42,6 @@ class BrailleEngine:
         self.stopping = threading.Event()
         self.thread = threading.Thread(target=self._run, name="orca-remote-braille", daemon=True)
         self.version_seen = False
-        self.capable = False
-        self.requested = False
         self.peer_seen = False
         self.last_reply = 0.0
         self.dimensions: Geometry | None = None
@@ -57,7 +57,7 @@ class BrailleEngine:
 
     @property
     def negotiated(self) -> bool:
-        return self.version_seen and self.capable and self.dimensions is not None
+        return self.version_seen and self.dimensions is not None
 
     def _geometry(self) -> Geometry | None:
         if not self.negotiated or self.dimensions is None:
@@ -71,16 +71,9 @@ class BrailleEngine:
         self.peer_seen = True
         self.last_reply = time.monotonic()
         if message.kind == "connected":
-            channel.write(encode("protocol_version", version=2, channel=CHANNEL))
+            channel.write(hello(CHANNEL))
         elif message.kind == "version":
             self.version_seen = True
-            if not self.requested:
-                self.requested = True
-                channel.write(encode("attribute_value", attribute="orcaBrailleInput", value=True))
-                self._request_dimensions(channel)
-                channel.write(encode("attribute_request", attribute="orcaBrailleInput"))
-        elif message.kind == "capability":
-            self.capable = message.value is True
         elif message.kind == "dimensions" and isinstance(message.value, tuple):
             self.dimensions = message.value
         elif message.kind == "input" and isinstance(message.value, Input):
@@ -92,22 +85,17 @@ class BrailleEngine:
                 self.endpoint.send_input(message.value)
         elif message.kind == "request":
             values: dict[str, object] = {
-                "protocolVersion": 2,
-                "orcaBrailleInput": True,
+                "brailleInputForms": ["action"],
                 "timeSinceInput": 0,
-                "supportedSettings": [],
                 "capsLockToggle": None,
             }
-            if isinstance(message.value, str) and message.value in values:
-                channel.write(
-                    encode("attribute_value", attribute=message.value, value=values[message.value])
-                )
+            if not isinstance(message.value, str) or message.value not in values:
+                raise ProtocolError("unsupported braille attribute request")
+            channel.write(
+                encode("attribute_value", attribute=message.value, value=values[message.value])
+            )
         elif message.kind == "disconnected":
             raise ConnectionError("Braille RDP client disconnected")
-
-    @staticmethod
-    def _request_dimensions(channel: Channel) -> None:
-        channel.write(encode("attribute_request", attribute="orcaBrailleDimensions"))
 
     def _tick(self, channel: Channel) -> None:
         geometry = self._geometry()
@@ -145,7 +133,7 @@ class BrailleEngine:
         self.peer_ready.clear()
         # Retire connection state before fallible external cleanup. A new peer
         # must negotiate again even if stopping a private service fails.
-        self.version_seen = self.capable = self.requested = self.peer_seen = False
+        self.version_seen = self.peer_seen = False
         self.last_reply = 0.0
         self.dimensions = None
         self.geometry = None
@@ -182,20 +170,25 @@ class BrailleEngine:
                         if not self.peer_seen and now - opened > self.connect_timeout:
                             raise TimeoutError("Braille channel has no RDP client")
                         if not self.negotiated and now - opened > 15:
-                            raise TimeoutError("Braille capability negotiation expired")
-                        if self.requested:
+                            raise TimeoutError("Braille handshake expired")
+                        if self.negotiated:
                             if now - self.last_reply > self.peer_timeout:
                                 raise TimeoutError("Braille client heartbeat expired")
                             if now >= ping_at:
-                                self._request_dimensions(channel)
+                                # The answer shows that the client is still there.
+                                channel.write(
+                                    encode("attribute_request", attribute="displayDimensions")
+                                )
                                 ping_at = now + 0.5
                         self._tick(channel)
                         if self.status and now >= report_at:
                             self.status(self.ready.is_set())
                             report_at = now + 0.5
-                except (OSError, ValueError, RuntimeError, TimeoutExpired):
-                    # No remote text, device data, credentials, or exception arguments in logs.
-                    pass
+                except (OSError, ValueError, RuntimeError, TimeoutExpired) as error:
+                    # No remote text, device data, credentials, or exception arguments in
+                    # logs; only a version mismatch names the validated peer software.
+                    if isinstance(error, VersionMismatch):
+                        print(f"orca-remote: {error}", file=sys.stderr, flush=True)
                 finally:
                     try:
                         self._reset()

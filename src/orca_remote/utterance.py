@@ -1,4 +1,4 @@
-"""Translate SSML marks into explicit NVDA index commands, without entities."""
+"""Texts and marks of the SSML that Orca gives to Speech Dispatcher, without entities."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-from .protocol import MAX_TEXT, ProtocolError
+from .wire import ProtocolError
 
 MARK = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 
@@ -18,8 +18,6 @@ class Part:
 
 
 def parse(text: str) -> list[Part]:
-    if len(text.encode("utf-8")) > MAX_TEXT:
-        raise ProtocolError("utterance too large")
     if "<!" in text or "<?" in text:
         raise ProtocolError("XML declarations and entities are not supported")
     if not text.lstrip().startswith("<"):
@@ -49,6 +47,4 @@ def parse(text: str) -> list[Part]:
                 out.append(Part(text=child.tail))
 
     walk(root)
-    if len(out) > 2048:
-        raise ProtocolError("too many SSML segments")
     return out

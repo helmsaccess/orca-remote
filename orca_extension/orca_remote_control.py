@@ -1,4 +1,4 @@
-"""Official Orca extension for automatic NVDA speech and native braille."""
+"""Orca extension of the server role: speech and braille go to the connected computer."""
 
 from __future__ import annotations
 
@@ -11,14 +11,22 @@ import time
 from pathlib import Path
 
 from gi.repository import Gio, GLib
-from orca import debug, extension, gsettings_registry, keybindings
+from orca import (
+    debug,
+    extension,
+    gsettings_registry,
+    keybindings,
+    language_utilities,
+    speech_manager,
+)
 from orca.command import KeyboardCommand
 from orca.extension import Extension, ExtensionPreference
 
 from .braille_routing import BrailleRouting
 from .braille_runtime import BrailleStatus
 from .routing import REMOTE, RoutingPolicy
-from .runtime import RuntimeStatus
+from .runtime import GlobalValues, GlobalVoiceFile, RuntimeStatus
+from .speech_rules import languages_match, percent, ssip_value
 
 # Orca 51.1 also works with the standard gettext fallback when the convenience
 # helper from newer official extension documentation is not available yet.
@@ -33,16 +41,45 @@ _translation = (
 _ = _translation.gettext
 
 
+def _stored_global_values(profile: str) -> GlobalValues:
+    """What is saved in the global voice set, without key presses and settings of a program.
+
+    Like Orca: the active profile, else the default profile, else Orca's own value.
+    """
+    registry = gsettings_registry.get_registry()
+    path = registry.voice_set_sub_path("default")
+    layers = [
+        registry.get_settings("voice", name, path) for name in dict.fromkeys((profile, "default"))
+    ]
+
+    def value(key: str, top: int) -> int:
+        layer = next((x for x in layers if x.get_user_value(key) is not None), layers[0])
+        return ssip_value(layer.get_value(key).unpack(), top)
+
+    return GlobalValues(
+        rate=value("rate", 100),
+        pitch=value("pitch", 10),
+        range=value("pitch-range", 10),
+        volume=value("volume", 10),
+    )
+
+
 class OrcaRemoteControl(Extension):
     GROUP_LABEL = _("Orca Remote")
-    DESCRIPTION = _("Use local NVDA speech and braille over Remote Desktop.")
+    DESCRIPTION = _("Speak and show braille on the computer that connects to this one by remote desktop.")
     VERSION = "@VERSION@"
+    NVDA_ADDON_VERSION = "@NVDA_ADDON_VERSION@"
     AUTHOR = "Emanuel Helms"
 
     def __init__(self) -> None:
         super().__init__()
         self._timer: int | None = None
         self._runtime: RuntimeStatus | None = None
+        self._output: int | None = None
+        self._voice_file: GlobalVoiceFile | None = None
+        # The profile and its values as last written for Speech Dispatcher's module.
+        self._stored: tuple[str, GlobalValues] | None = None
+        self._explain_stored = False
         self._braille_status: BrailleStatus | None = None
         self._policy = RoutingPolicy()
         self._braille = BrailleRouting(self.controller, os.environ)
@@ -54,9 +91,17 @@ class OrcaRemoteControl(Extension):
 
     def get_preferences(self) -> list[ExtensionPreference]:
         return [
-            ExtensionPreference.boolean("automatic", _("Automatically use NVDA speech"), True),
+            ExtensionPreference.info(
+                _(
+                    "Speech and braille go to the screen reader of a computer that connects "
+                    "to this computer by remote desktop: NVDA with the RD Access Orca Mod "
+                    "add-on {addon} on Windows, or Orca with Orca Remote {version} on Linux. "
+                    "Update both sides together."
+                ).format(addon=self.NVDA_ADDON_VERSION, version=self.VERSION),
+            ),
+            ExtensionPreference.boolean("automatic", _("Use the speech of the connected computer automatically"), True),
             ExtensionPreference.boolean(
-                "remote_braille", _("Use NVDA braille automatically"), True
+                "remote_braille", _("Use the braille display of the connected computer automatically"), True
             ),
             ExtensionPreference.boolean(
                 "announce_connections", _("Announce connection changes"), True
@@ -69,7 +114,7 @@ class OrcaRemoteControl(Extension):
                 name="remote_speech",
                 function=self.remote,
                 group_label=self.GROUP_LABEL,
-                description=_("Use NVDA speech automatically"),
+                description=_("Use the speech of the connected computer"),
             ),
             KeyboardCommand(
                 name="local_speech",
@@ -87,13 +132,13 @@ class OrcaRemoteControl(Extension):
                 name="toggle_remote_braille",
                 function=self.toggle_braille,
                 group_label=self.GROUP_LABEL,
-                description=_("Toggle NVDA braille"),
+                description=_("Turn the braille display of the connected computer on or off"),
             ),
             KeyboardCommand(
                 name="remote_status",
                 function=self.report_status,
                 group_label=self.GROUP_LABEL,
-                description=_("Report remote speech and braille status"),
+                description=_("Report speech and braille of the connected computer"),
             ),
         ]
 
@@ -102,9 +147,11 @@ class OrcaRemoteControl(Extension):
             return
         try:
             self._runtime = RuntimeStatus()
+            self._voice_file = GlobalVoiceFile()
             self._braille_status = BrailleStatus()
         except (OSError, ValueError):
             self._runtime = None
+            self._voice_file = None
             self._braille_status = None
         fallback = self.settings.get("fallback", default="espeak-ng")
         self._policy = RoutingPolicy(
@@ -117,6 +164,11 @@ class OrcaRemoteControl(Extension):
         if self._timer is not None:
             GLib.source_remove(self._timer)
             self._timer = None
+        if self._voice_file is not None:
+            self._voice_file.clear()
+            self._voice_file = None
+        self._stored = None
+        self._explain_stored = False
 
     def on_ready(self) -> None:
         self._start()
@@ -136,6 +188,47 @@ class OrcaRemoteControl(Extension):
         self._stop()
         self._braille.cleanup_environment()
         self._stop_backend(shutdown=True)
+
+    def on_speech_output(self, _output: object) -> None:
+        # The module must know the values before the text that Orca speaks with them.
+        self._publish_stored_values()
+
+    def _publish_stored_values(self) -> None:
+        if self._voice_file is None:
+            return
+        profile = gsettings_registry.get_registry().get_active_profile()
+        stored = (profile, _stored_global_values(profile))
+        if stored == self._stored:
+            return
+        try:
+            self._voice_file.publish(stored[1])
+        except OSError:
+            return  # Tried again with the next text.
+        if (
+            self._stored is not None
+            and self._stored[0] == profile
+            and self.controller.get_value_internal("SpeechManager", "CurrentSynthesizer") == REMOTE
+        ):
+            self._explain_stored = True
+        self._stored = stored
+
+    def _explain_stored_values(self) -> None:
+        """Saved global values have no effect in the session, which would look like a defect."""
+        if not self._explain_stored:
+            return
+        self._explain_stored = False
+        message = _("The global voice set of this computer is not used in the session.")
+        if speech_manager.get_manager().get_voice_set_names():
+            message += " " + _("Languages with their own voice set now sound different.")
+        self.controller.present_message_internal(message)
+
+    def _refresh_voices(self, output: int | None) -> None:
+        """Orca keeps a list of voices until its synthesizer is selected again."""
+        if output is None or output == self._output:
+            return
+        if self.controller.get_value_internal("SpeechManager", "CurrentSynthesizer") == REMOTE:
+            self.controller.set_value_internal("SpeechManager", "CurrentSynthesizer", REMOTE)
+        self._output = output
 
     def _select(self, synthesizer: str) -> bool:
         registry = gsettings_registry.get_registry()
@@ -272,23 +365,25 @@ class OrcaRemoteControl(Extension):
 
     def _update_connection(self) -> None:
         now = time.monotonic()
+        output = self._runtime.output() if self._runtime else None
         try:
+            self._explain_stored_values()
+            self._publish_stored_values()
             if self.settings.get("automatic", default=True) is True:
                 current = self.controller.get_value_internal("SpeechManager", "CurrentSynthesizer")
                 if isinstance(current, str) and current:
-                    target = self._policy.choose(
-                        self._runtime.ready() if self._runtime else False, current
-                    )
+                    target = self._policy.choose(output is not None, current)
                     if not self._policy.automatic:
                         self.settings.set("automatic", False)
                     if target is not None and self._select(target):
                         self._policy.applied(current, target)
                         self.settings.set("fallback", self._policy.fallback)
                         self._announce(
-                            _("NVDA speech connected.")
+                            _("Speech of the connected computer is in use.")
                             if target == REMOTE
                             else _("Using local speech.")
                         )
+            self._refresh_voices(output)
         finally:
             # A failed speech controller must not strand local Braille recovery
             # or stop maintenance of the independent Braille connection. The
@@ -305,9 +400,9 @@ class OrcaRemoteControl(Extension):
                     self._stop_backend()
                 elif changed and (self._braille.active is not None) != was_active:
                     self._announce(
-                        _("NVDA braille connected.")
+                        _("Braille display of the connected computer connected.")
                         if self._braille.active
-                        else _("NVDA braille disconnected.")
+                        else _("Braille display of the connected computer disconnected.")
                     )
             else:
                 if self._braille.active is not None or self._braille.pending_restore is not None:
@@ -322,7 +417,7 @@ class OrcaRemoteControl(Extension):
             self._tick()
         else:
             self.controller.present_message_internal(
-                _("NVDA speech is not ready. Local speech remains active.")
+                _("The connected computer is not ready to speak. Local speech remains active.")
             )
         return True
 
@@ -347,9 +442,37 @@ class OrcaRemoteControl(Extension):
         else:
             self._tick()
         self.controller.present_message_internal(
-            _("NVDA braille enabled.") if wanted else _("NVDA braille disabled.")
+            _("Braille display of the connected computer turned on.") if wanted else _("Braille display of the connected computer turned off.")
         )
         return True
+
+    def _speech_details(self) -> list[str]:
+        """What makes the session sound different from the connected computer."""
+        manager = speech_manager.get_manager()
+        profile = gsettings_registry.get_registry().get_active_profile()
+        stored = _stored_global_values(profile)
+        details = []
+        for message, value, top, reference in (
+            (_("Rate: {offset} compared with the connected computer."), manager.get_rate(), 100, stored.rate),
+            (_("Pitch: {offset} compared with the connected computer."), manager.get_pitch(), 10, stored.pitch),
+            (_("Intonation: {offset} compared with the connected computer."), manager.get_pitch_range(), 10, stored.range),
+            (_("Volume: {offset} compared with the connected computer."), manager.get_volume(), 10, stored.volume),
+        ):
+            offset = percent(ssip_value(value, top)) - percent(reference)
+            if offset:
+                text = _("plus {number}") if offset > 0 else _("minus {number}")
+                details.append(message.format(offset=text.format(number=abs(offset))))
+        for name in manager.get_voice_set_names():
+            family = manager.get_voice_set_voice("default", name).get("family") or {}
+            if (language := family.get("lang")) and not languages_match(language, name):
+                details.append(
+                    _("The voice set {language} contains a voice for another language.").format(
+                        language=language_utilities.get_language_display_name(
+                            name, in_own_language=True
+                        )
+                    )
+                )
+        return details
 
     def report_status(self) -> bool:
         try:
@@ -357,7 +480,7 @@ class OrcaRemoteControl(Extension):
         except (GLib.Error, OSError, RuntimeError, TypeError, ValueError):
             speech = None
         if speech == REMOTE:
-            message = _("Speech: NVDA.")
+            message = " ".join((_("Speech: connected computer."), *self._speech_details()))
         elif isinstance(speech, str) and speech:
             message = _("Speech: local.")
         else:
@@ -366,14 +489,14 @@ class OrcaRemoteControl(Extension):
         if self._braille.pending_restore is not None:
             message += " " + _("Local braille could not be restored yet. Retrying.")
         elif info is not None:
-            message += " " + _("Braille: NVDA, {cells} cells.").format(
+            message += " " + _("Braille: connected computer, {cells} cells.").format(
                 cells=info.columns * info.rows
             )
         elif self.settings.get("remote_braille", default=True) is not True:
-            message += " " + _("Remote braille is disabled.")
+            message += " " + _("The braille display of the connected computer is turned off.")
         elif self._backend_error:
-            message += " " + _("Remote braille could not start. Check the installation.")
+            message += " " + _("The braille display of the connected computer could not be used. Check the installation.")
         else:
-            message += " " + _("Waiting for an NVDA braille display.")
+            message += " " + _("Waiting for the braille display of the connected computer.")
         self.controller.present_message_internal(message)
         return True

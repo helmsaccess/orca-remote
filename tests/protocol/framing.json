@@ -1,0 +1,13 @@
+[
+  {"name": "two lines in one block", "pieces": ["{\"type\":\"ping\"}\n{\"type\":\"cancel\"}\n"], "types": ["ping", "cancel"]},
+  {"name": "line in single bytes", "pieces": ["{\"type\":\"ping\"}\n"], "block": 1, "types": ["ping"]},
+  {"name": "longest line", "pieces": ["{\"type\":\"", {"$text": "a", "count": 262132}, "\"}\n"], "types": 1},
+  {"name": "longest line and the next one in the same block", "pieces": ["{\"type\":\"", {"$text": "a", "count": 262132}, "\"}\n", "{\"type\":\"ping\"}\n"], "types": 2},
+  {"name": "longest line, the next one begins in its last block", "pieces": ["{\"type\":\"", {"$text": "a", "count": 262132}, "\"}\n", "{\"type\":\"ping\"}\n"], "block": 65536, "types": 2},
+  {"name": "line one byte too long", "pieces": ["{\"type\":\"", {"$text": "a", "count": 262133}, "\"}\n"], "types": "protocol error"},
+  {"name": "line too long without its end", "pieces": ["{\"type\":\"", {"$text": "a", "count": 262200}], "types": "protocol error"},
+  {"name": "characters of several bytes count as bytes", "pieces": ["{\"type\":\"", {"$text": "ü", "count": 131067}, "\"}\n"], "types": "protocol error"},
+  {"name": "not UTF-8", "hex": "7b2274797065223a22ff227d0a", "types": "protocol error"},
+  {"name": "list instead of object", "pieces": ["[1]\n"], "types": "protocol error"},
+  {"name": "empty line", "pieces": ["\n"], "types": "protocol error"}
+]

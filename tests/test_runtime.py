@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from orca_remote.routing import REMOTE, RoutingPolicy
-from orca_remote.runtime import RuntimeStatus, display_name
+from orca_remote.runtime import GlobalValues, GlobalVoiceFile, RuntimeStatus, display_name
 
 
 class StatusTests(unittest.TestCase):
@@ -54,7 +54,7 @@ class StatusTests(unittest.TestCase):
         self.status.publish(True)
         original = json.loads(self.status.path.read_text())
         for key, value in [
-            ("version", True),
+            ("output", True),
             ("uid", -1),
             ("pid", True),
             ("pid", 2147483647),
@@ -80,6 +80,37 @@ class StatusTests(unittest.TestCase):
         for display in ["host:10", ":../../file", ":1;reboot", "", ":123456"]:
             with self.subTest(display=display), self.assertRaises(ValueError):
                 display_name(display)
+
+
+    def test_number_of_the_output_is_given_with_the_readiness(self):
+        self.status.publish(True, 5)
+        self.assertEqual(5, self.status.output())
+        self.status.publish(False, 5)
+        self.assertIsNone(self.status.output())
+
+
+class GlobalVoiceFileTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.file = GlobalVoiceFile(Path(temp.name), ":200")
+
+    def test_values_are_read_back_until_the_file_is_cleared(self):
+        self.assertIsNone(self.file.read())
+        self.file.publish(GlobalValues(-6, -20, -10, 60))
+        self.assertEqual(0o600, self.file.path.stat().st_mode & 0o777)
+        self.assertEqual(GlobalValues(-6, -20, -10, 60), self.file.read())
+        self.file.clear()
+        self.file.clear()
+        self.assertIsNone(self.file.read())
+
+    def test_file_of_an_ended_orca_or_with_other_fields_is_not_used(self):
+        self.file.publish(GlobalValues())
+        good = json.loads(self.file.path.read_text())
+        for change in ({"pid": 2147483647}, {"rate": 101}, {"rate": 1.5}, {"extra": 1}):
+            with self.subTest(change=change):
+                self.file.path.write_text(json.dumps({**good, **change}))
+                self.assertIsNone(self.file.read())
 
 
 class RoutingTests(unittest.TestCase):

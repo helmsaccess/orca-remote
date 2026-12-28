@@ -32,20 +32,18 @@ def main() -> None:
         server.listen(1)
         finished = threading.Event()
         records: list[str] = []
-        utterances: list[int | None] = []
+        utterances: list[int] = []
         texts: list[str] = []
         pending_received = [threading.Event(), threading.Event()]
         cancel_received = threading.Event()
-        cancelled_utterances: list[int | None] = []
+        cancelled_utterances: list[int] = []
 
         def peer() -> None:
             conn, _ = server.accept()
             conn.sendall(
                 b"\x11"
-                + b'{"type":"protocol_version","version":2}\n'
-                + b'{"type":"attribute_value","attribute":"speechUtteranceIds","value":true}\n'
-                + b'{"type":"attribute_value","attribute":"supportedCommands","value":[]}\n'
-                + b'{"type":"attribute_value","attribute":"speechSessionReady","value":true}\n'
+                + b'{"type":"protocol_version","version":4,"channel":"NVDA-SPEECH","software":"test peer"}\n'
+                + b'{"type":"output","languages":["de","en"],"voices":[],"features":["punctuation"]}\n'
             )
             data = bytearray()
             try:
@@ -64,43 +62,42 @@ def main() -> None:
                         msg = json.loads(line)
                         records.append(msg["type"])
                         if msg["type"] == "cancel":
-                            cancelled_utterances.append(msg.get("utterance"))
+                            cancelled_utterances.append(utterances[-1])
                             cancel_received.set()
                         if msg["type"] == "speak":
-                            utterances.append(msg.get("utterance"))
-                            texts.append("".join(x for x in msg["sequence"] if isinstance(x, str)))
-                            indexes = [
-                                item[1]["index"]
-                                for item in msg["sequence"]
-                                if isinstance(item, list) and item[0] == "IndexCommand"
+                            utterances.append(msg["utterance"])
+                            texts.append("".join(x.get("text", "") for x in msg["parts"]))
+                            replies: list[dict[str, object]] = [
+                                {"type": "progress", "mark": part["mark"]}
+                                for part in msg["parts"]
+                                if "mark" in part
                             ]
+                            replies.append({"type": "done", "reason": "end"})
                             if args.pending_contract and len(utterances) <= 2:
                                 # Model a second RDP session waiting behind another owner:
-                                # its first playback index has not been reached yet.
-                                indexes = []
+                                # its first mark has not been reached yet.
+                                replies = []
                                 pending_received[len(utterances) - 1].set()
                             elif args.pause_contract and len(utterances) == 1:
                                 # BEGIN and the dispatcher's first resume mark only.
                                 # Keep this synthetic utterance active until real SSIP PAUSE.
-                                indexes = indexes[:2]
+                                replies = replies[:2]
                             elif args.pause_contract and len(utterances) == 2:
                                 # A delayed completion of the abandoned request must not
                                 # complete the newly submitted resume request.
-                                conn.sendall(json.dumps({
-                                    "type": "index", "index": 0,
-                                    "utterance": utterances[0],
-                                }).encode() + b"\n")
-                            for index in indexes:
+                                replies.insert(
+                                    0,
+                                    {
+                                        "type": "done",
+                                        "utterance": utterances[0],
+                                        "reason": "cancelled",
+                                    },
+                                )
+                            for reply in replies:
                                 # Real SSIP callback registration has a small race; model real audio delay.
                                 time.sleep(0.05)
                                 conn.sendall(
-                                    json.dumps(
-                                        {
-                                            "type": "index",
-                                            "index": index,
-                                            "utterance": msg.get("utterance"),
-                                        }
-                                    ).encode()
+                                    json.dumps({"utterance": msg["utterance"], **reply}).encode()
                                     + b"\n"
                                 )
             finally:
@@ -149,7 +146,9 @@ def main() -> None:
                     raise RuntimeError("isolated Speech Dispatcher startup failed")
                 time.sleep(0.02)
             time.sleep(0.2)
-            client = speechd.SSIPClient("orca-remote-integration", socket_path=str(work / "ssip"))
+            client = speechd.SSIPClient(
+                "orca-remote-integration", address="unix_socket:" + str(work / "ssip")
+            )
             client.set_output_module("orca-remote")
             events: list[str] = []
             marks: list[str] = []

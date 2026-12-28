@@ -9,9 +9,19 @@ import time
 import unittest
 
 from orca_remote.engine import Engine
+from orca_remote.host_speech import request
 from orca_remote.module import Module
-from orca_remote.protocol import Decoder, encode
+from orca_remote.runtime import GlobalValues
+from orca_remote.speech_messages import Output
 from orca_remote.utterance import Part
+from orca_remote.wire import encode
+
+HELLO = encode("protocol_version", version=4, channel="NVDA-SPEECH", software="NVDA test 1")
+NO_VOICES = Output((), (), frozenset())
+
+
+def text(value):
+    return request("SPEAK", [Part(text=value)], {}, NO_VOICES, GlobalValues())
 
 
 class CleanupSpeechPeer:
@@ -26,7 +36,8 @@ class CleanupSpeechPeer:
             data = self.incoming.get(timeout=timeout)
         except queue.Empty:
             return None
-        if any(message.kind == "index" and message.value == 0 for message in Decoder().feed(data)):
+        lines = (json.loads(line) for line in data.splitlines() if line.startswith(b"{"))
+        if any(message["type"] == "done" for message in lines):
             self.trace.append("ack")
         return data
 
@@ -35,7 +46,8 @@ class CleanupSpeechPeer:
         self.sent.append(message)
         if message["type"] == "cancel":
             self.trace.append("cancel")
-            self.incoming.put(encode("index", index=0, utterance=message["utterance"]))
+            spoken = [item for item in self.sent if item["type"] == "speak"][-1]
+            self.incoming.put(encode("done", utterance=spoken["utterance"], reason="cancelled"))
 
     def close(self):
         self.trace.append("close")
@@ -43,10 +55,7 @@ class CleanupSpeechPeer:
 
     def negotiate(self):
         self.incoming.put(
-            encode("protocol_version", version=2, channel="NVDA-SPEECH")
-            + encode("attribute_value", attribute="speechUtteranceIds", value=True)
-            + encode("attribute_value", attribute="supportedCommands", value=[])
-            + encode("attribute_value", attribute="speechSessionReady", value=True)
+            HELLO + encode("output", languages=[], voices=[], features=[])
         )
 
 
@@ -92,7 +101,7 @@ class SpeechCleanupTests(unittest.TestCase):
         self.assertTrue(engine.started)
         self.assertTrue(engine.closed)
 
-    def test_broken_terminal_output_preserves_cancel_ack_and_channel_close(self):
+    def test_broken_terminal_output_preserves_cancel_and_channel_close(self):
         peer = CleanupSpeechPeer()
         module = Module(io.StringIO(), self.broken_output(), lambda callback: StubEngine())
         attempted = []
@@ -103,11 +112,9 @@ class SpeechCleanupTests(unittest.TestCase):
 
         engine = Engine(lambda: peer, emit)
         engine.ready.set()
-        engine.correlated = True
-        self.assertTrue(engine.speak([Part(text="fixed interrupted request")]))
-        engine._send(peer, engine.commands.get_nowait())
-        old_id = engine.utterance_id
-        engine.last_peer_reply = time.monotonic()
+        self.assertTrue(engine.speak(text("fixed interrupted request")))
+        engine._send(peer)
+        engine.last_peer_message = time.monotonic()
         original_read = peer.read
         first_read = True
 
@@ -128,11 +135,8 @@ class SpeechCleanupTests(unittest.TestCase):
             engine._run()
         self.assertEqual(["701 BEGIN"], attempted)
         self.assertFalse(engine.ready.is_set())
-        self.assertFalse(engine.pending)
-        self.assertEqual(0, engine.end_index)
-        self.assertEqual({}, engine.active)
-        self.assertEqual(["cancel", "ack", "close"], peer.trace)
-        self.assertIn({"type": "cancel", "utterance": old_id}, peer.sent)
+        self.assertIsNone(engine.open)
+        self.assertEqual(["cancel", "close"], peer.trace)
         engine._disconnect()
         self.assertEqual(["701 BEGIN"], attempted)
 
@@ -147,7 +151,7 @@ class SpeechCleanupTests(unittest.TestCase):
         snapshots = []
         armed = False
 
-        def status(ready):
+        def status(ready, _output):
             nonlocal armed
             if not ready and armed:
                 armed = False
@@ -157,15 +161,10 @@ class SpeechCleanupTests(unittest.TestCase):
             snapshots.append(
                 (
                     engine.ready.is_set(),
-                    engine.version_seen,
-                    engine.commands_seen,
-                    engine.correlated,
-                    engine.session_ready,
-                    engine.requested_capabilities,
-                    engine.supported.copy(),
-                    engine.voices,
-                    engine.pending,
-                    engine.end_index,
+                    engine.peer,
+                    engine.output,
+                    engine.open,
+                    engine.unanswered,
                 )
             )
             return peers.get_nowait()
@@ -175,11 +174,9 @@ class SpeechCleanupTests(unittest.TestCase):
         engine.start()
         try:
             self.assertTrue(engine.ready.wait(2))
-            self.assertTrue(engine.speak([Part(text="fixed first request")]))
+            self.assertTrue(engine.speak(text("fixed first request")))
             self.wait(lambda: any(msg["type"] == "speak" for msg in first.sent))
-            old_id = engine.utterance_id
-            old_end = engine.end_index
-            self.assertIsNotNone(old_id)
+            old_id = engine.last_utterance
             armed = True
             first.incoming.put(b"\x13")
             self.assertTrue(first.closed.wait(2))
@@ -187,22 +184,19 @@ class SpeechCleanupTests(unittest.TestCase):
             self.assertEqual(["cancel", "close"], first.trace)
             self.assertEqual(["701 BEGIN", "703 STOP"], events)
             self.wait(lambda: len(snapshots) == 2)
-            self.assertEqual(
-                (False, False, False, False, False, False, set(), None, False, 0), snapshots[1]
-            )
-            self.assertFalse(engine.speak([Part(text="must not enter before negotiation")]))
+            self.assertEqual((False, None, None, None, None), snapshots[1])
+            self.assertFalse(engine.speak(text("must not enter before negotiation")))
             # Old callbacks cannot complete a request after reconnect.
-            second.incoming.put(encode("index", index=old_end, utterance=old_id))
             second.negotiate()
+            second.incoming.put(encode("done", utterance=old_id, reason="end"))
             self.assertTrue(engine.ready.wait(2))
-            self.assertTrue(engine.speak([Part(text="fixed replacement request")]))
+            self.assertTrue(engine.speak(text("fixed replacement request")))
             self.wait(lambda: any(msg["type"] == "speak" for msg in second.sent))
-            current_id = engine.utterance_id
+            current_id = engine.last_utterance
             self.assertNotEqual(old_id, current_id)
             second.incoming.put(
-                encode("index", index=0, utterance=old_id)
-                + encode("index", index=current_id, utterance=current_id)
-                + encode("index", index=engine.end_index, utterance=current_id)
+                encode("done", utterance=old_id, reason="cancelled")
+                + encode("done", utterance=current_id, reason="end")
             )
             self.wait(lambda: "702 END" in events)
             self.assertEqual(["701 BEGIN", "703 STOP", "701 BEGIN", "702 END"], events)
@@ -218,7 +212,7 @@ class SpeechCleanupTests(unittest.TestCase):
         engine.start()
         try:
             self.assertTrue(engine.ready.wait(2))
-            self.assertTrue(engine.speak([Part(text="fixed abandoned request")]))
+            self.assertTrue(engine.speak(text("fixed abandoned request")))
             self.wait(lambda: any(msg["type"] == "speak" for msg in peer.sent))
             if callable(failure):
                 peer.read = failure

@@ -18,16 +18,21 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from orca_remote import __version__
 
+PACKAGES = ("orca_remote_control", "orca_remote_session")
 
-def payload(package: Path) -> bytes:
+
+def payload(*packages: Path) -> bytes:
     files: dict[str, bytes] = {}
-    for path in sorted(package.rglob("*")):
-        if path.is_symlink():
-            raise ValueError("Symlink in release payload")
-        if path.is_file():
-            if "__pycache__" in path.parts or path.suffix == ".pyc":
-                raise ValueError("Bytecode cache in release payload")
-            files[f"{package.name}/{path.relative_to(package).as_posix()}"] = path.read_bytes()
+    for package in packages:
+        for path in sorted(package.rglob("*")):
+            if path.is_symlink():
+                raise ValueError("Symlink in release payload")
+            if path.is_file():
+                if "__pycache__" in path.parts or path.suffix == ".pyc":
+                    raise ValueError("Bytecode cache in release payload")
+                files[f"{package.name}/{path.relative_to(package).as_posix()}"] = (
+                    path.read_bytes()
+                )
     manifest = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     files["SHA256.json"] = json.dumps(manifest, sort_keys=True, indent=2).encode()
     output = io.BytesIO()
@@ -49,7 +54,7 @@ def main() -> None:
     args = parser.parse_args()
     subprocess.run([sys.executable, str(ROOT / "tools/build-extension.py")], check=True, timeout=60)
     dist = ROOT / "dist"
-    data = payload(dist / "orca_remote_control")
+    data = payload(*(dist / name for name in PACKAGES))
     sha = hashlib.sha256(data).hexdigest()
     name = f"orca-remote-{__version__}-opensuse-x86_64"
     names = [f"{name}.zip", f"{name}.run"]

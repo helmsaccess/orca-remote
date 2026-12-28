@@ -15,6 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from orca_remote.engine import Engine
+from orca_remote.host_speech import request
+from orca_remote.runtime import GlobalValues
 from orca_remote.transport import XrdpChannel
 from orca_remote.utterance import Part
 
@@ -56,9 +58,17 @@ def main() -> None:
         if not engine.ready.wait(20):
             raise RuntimeError("patched RDAccess/NVDA not ready in this RDP session")
 
+        def speak(text: str, rate: str = "0") -> bool:
+            output = engine.output
+            if output is None:
+                return False
+            settings = {"rate": rate, "language": "de"}
+            wanted = request("SPEAK", [Part(text=text)], settings, output, GlobalValues())
+            return engine.speak(wanted) is not None
+
         def say(text: str, rate: str = "0") -> float:
             cursor = record.cursor()
-            if not engine.speak([Part(text=text)], {"rate": rate, "language": "de"}):
+            if not speak(text, rate):
                 raise RuntimeError("idle speech request refused")
             begin = record.wait("701 BEGIN", cursor)
             end = record.wait("702 END", cursor)
@@ -69,10 +79,10 @@ def main() -> None:
         )
         normal = say(phrase)
         fast = say(phrase, "60")
-        if "RateCommand" in engine.supported and not fast < normal * 0.9:
+        if engine.output and "rate" in engine.output.features and not fast < normal * 0.9:
             raise RuntimeError("supported rate change did not speed up the utterance")
         cursor = record.cursor()
-        if not engine.speak([Part(text=("Eine lange unterbrechbare Testansage. " * 60))]):
+        if not speak("Eine lange unterbrechbare Testansage. " * 60):
             raise RuntimeError("long speech refused")
         record.wait("701 BEGIN", cursor)
         engine.stop()
@@ -80,7 +90,7 @@ def main() -> None:
         accepted = 0
         for number in range(30):
             engine.stop()
-            accepted += int(engine.speak([Part(text="Navigationseintrag " + str(number + 1))]))
+            accepted += int(speak("Navigationseintrag " + str(number + 1)))
         engine.stop()
         final = say("Letzter Navigationseintrag. Der schnelle Wechsel ist abgeschlossen.")
         if accepted != 30:
@@ -99,7 +109,6 @@ def main() -> None:
                     "burst_accepted": accepted,
                     "burst_final_seconds": final,
                     "heartbeat": "alive",
-                    "correlated": engine.correlated,
                 }
             )
         )

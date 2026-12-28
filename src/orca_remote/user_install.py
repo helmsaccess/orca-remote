@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import fcntl
+import functools
 import glob
 import hashlib
 import json
@@ -16,18 +17,24 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
+from .profile_restore import DEFAULT_APPLICATION_ID
 from .transport import xrdp_library_path
 
 PACKAGE = "orca_remote_control"
+SESSION_PACKAGE = "orca_remote_session"
+PACKAGES = (PACKAGE, SESSION_PACKAGE)
+DEFAULT_PROGRAM = "orca"
+MAX_PROGRAMS = 8
 BEGIN = "# BEGIN orca-remote (managed)\n"
 END = "# END orca-remote (managed)\n"
 MAX_FILE = 4 * 1024 * 1024
@@ -137,29 +144,59 @@ def has_explicit_modules(path: Path, seen: set[Path] | None = None) -> bool:
 
 
 @dataclass(frozen=True)
+class Orca:
+    """One Orca build: its launcher, user data directory and settings.
+
+    A build with another program name, such as one installed next to the
+    distribution's Orca, keeps its user files and settings under that name.
+    """
+
+    program: str = DEFAULT_PROGRAM
+    directory: str = "orca"
+    application_id: str = DEFAULT_APPLICATION_ID
+    # Compiled GSettings schemas of a build that keeps them out of the system directory.
+    schema_directory: str | None = None
+
+
+@dataclass(frozen=True)
 class Layout:
     data: Path
     config: Path
     state: Path
     global_config: Path = Path("/etc/speech-dispatcher/speechd.conf")
+    # User data directories of the Orca builds installed for, below `data`.
+    directories: tuple[str, ...] = ("orca",)
 
     @classmethod
-    def current(cls) -> Layout:
+    def current(cls, directories: tuple[str, ...] = ("orca",)) -> Layout:
         home = Path.home()
-        return cls(
-            *(
-                Path(os.environ.get(name, str(default))).absolute()
-                for name, default in (
-                    ("XDG_DATA_HOME", home / ".local/share"),
-                    ("XDG_CONFIG_HOME", home / ".config"),
-                    ("XDG_STATE_HOME", home / ".local/state"),
-                )
+        data, config, state = (
+            Path(os.environ.get(name, str(default))).absolute()
+            for name, default in (
+                ("XDG_DATA_HOME", home / ".local/share"),
+                ("XDG_CONFIG_HOME", home / ".config"),
+                ("XDG_STATE_HOME", home / ".local/state"),
             )
         )
+        return cls(data, config, state, directories=directories)
+
+    def extension(self, directory: str, name: str) -> Path:
+        return self.data / directory / "extensions" / name
 
     @property
     def package(self) -> Path:
-        return self.data / "orca/extensions" / PACKAGE
+        """The control package whose backend the Speech Dispatcher wrapper starts."""
+        return self.extension(self.directories[0], PACKAGE)
+
+    @property
+    def session_package(self) -> Path:
+        return self.extension(self.directories[0], SESSION_PACKAGE)
+
+    @property
+    def packages(self) -> tuple[Path, ...]:
+        return tuple(
+            self.extension(directory, name) for directory in self.directories for name in PACKAGES
+        )
 
     @property
     def wrapper(self) -> Path:
@@ -175,20 +212,27 @@ class Layout:
         return self.state / "orca-remote/install.json"
 
 
-def approve(remove: bool = False) -> None:
+def approve(remove: bool = False, orcas: Sequence[Orca] = (Orca(),)) -> None:
     # Orca's revoke fails for an extension that is not approved, for example
     # after the user revoked it in Orca's preferences. Removal runs while the
     # package is still present, so approving it first makes revoking idempotent.
+    # Orca refuses to approve a package that is not there, such as one an
+    # earlier release did not install.
     actions = ["--approve-extension", "--revoke-extension"] if remove else ["--approve-extension"]
-    for action in actions:
-        subprocess.run(
-            ["orca", action, PACKAGE],
-            check=True,
-            timeout=30,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    layout = Layout.current()
+    for orca in orcas:
+        for name in PACKAGES:
+            if not layout.extension(orca.directory, name).is_dir():
+                continue
+            for action in actions:
+                subprocess.run(
+                    [orca.program, action, name],
+                    check=True,
+                    timeout=30,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
 
 
 def snapshot(path: Path) -> tuple[bytes | None, int]:
@@ -205,6 +249,8 @@ class Installer:
         self.layout = layout
         self.approval = approval
         self.profile_cleanup: Callable[[], Callable[[], None]] | None = None
+        # Launcher names of the Orca builds of layout.directories, kept in the receipt.
+        self.programs: tuple[str, ...] = (DEFAULT_PROGRAM,)
 
     def _load(self) -> dict[str, object] | None:
         check_parents(self.layout.receipt)
@@ -219,28 +265,64 @@ class Installer:
             raise ValueError("Unbekannter Installationsbeleg")
         return result
 
+    def recorded_programs(self) -> tuple[str, ...] | None:
+        """Launcher names of the installation, None without one."""
+        receipt = self._load()
+        if receipt is None:
+            return None
+        # Receipts written before other Orca builds could be chosen name none.
+        programs = receipt.get("programs", [DEFAULT_PROGRAM])
+        if (
+            not isinstance(programs, list)
+            or not 0 < len(programs) <= MAX_PROGRAMS
+            or len(set(programs)) != len(programs)
+            or not all(isinstance(name, str) and valid_program(name) for name in programs)
+        ):
+            raise ValueError("Ungültige Orca-Programme im Installationsbeleg")
+        return tuple(programs)
+
     def install(self, source: Path) -> None:
         layout = self.layout
         old = self._load()
+        managed = self._managed(old) if old is not None else {}
         # A rolled-back first installation can leave empty directory scaffolding.
         # Preserve the refusal of unowned files and links, including directory links.
-        if old is None and layout.package.exists() and any(
-            path.is_symlink() or not path.is_dir() for path in layout.package.rglob("*")
+        # This also holds for the directory of an Orca build added to an installation.
+        if any(
+            package.exists()
+            and not any(Path(name).is_relative_to(package) for name in managed)
+            and any(path.is_symlink() or not path.is_dir() for path in package.rglob("*"))
+            for package in layout.packages
         ):
             raise ValueError(
                 "Unverwaltetes Orca-Paket vorhanden; zuerst außerhalb extensions sichern"
             )
         pending: dict[Path, tuple[bytes | None, int]] = {}
-        for path in sorted(source.rglob("*")):
-            if path.is_symlink():
-                raise ValueError("Symbolischer Link im Installationspaket")
-            if "__pycache__" in path.relative_to(source).parts or path.suffix == ".pyc":
-                continue
-            if path.is_file():
-                data = read_file(path)
-                assert data is not None
-                pending[layout.package / path.relative_to(source)] = (data, 0o600)
-        if not (source / "__init__.py").is_file() or len(pending) > 512:
+        # The client-role package sits next to the control package in the payload.
+        sources = [
+            (package_source, layout.extension(directory, name))
+            for directory in layout.directories
+            for name, package_source in (
+                (PACKAGE, source),
+                (SESSION_PACKAGE, source.parent / SESSION_PACKAGE),
+            )
+        ]
+        for package_source, target in sources:
+            if not (package_source / "__init__.py").is_file():
+                raise ValueError("Unvollständiges oder zu großes Orca-Paket")
+            for path in sorted(package_source.rglob("*")):
+                if path.is_symlink():
+                    raise ValueError("Symbolischer Link im Installationspaket")
+                if (
+                    "__pycache__" in path.relative_to(package_source).parts
+                    or path.suffix == ".pyc"
+                ):
+                    continue
+                if path.is_file():
+                    data = read_file(path)
+                    assert data is not None
+                    pending[target / path.relative_to(package_source)] = (data, 0o600)
+        if len(pending) > 1024:
             raise ValueError("Unvollständiges oder zu großes Orca-Paket")
         backend = layout.package / "_backend"
         wrapper = (
@@ -252,7 +334,7 @@ class Installer:
         originals: dict[str, dict[str, str | int | None]] = {}
         retired: set[Path] = set()
         if old is not None:
-            originals = self._managed(old)
+            originals = managed
             for name, entry in originals.items():
                 path = Path(name)
                 if digest(read_file(path) or b"") != entry["installed"]:
@@ -299,6 +381,7 @@ class Installer:
         receipt = {
             "schema": 1,
             "version": __version__,
+            "programs": list(self.programs),
             "files": entries,
             "config_origin": config_origin,
             "config_seed": config_seed,
@@ -311,13 +394,13 @@ class Installer:
 
     def _managed(self, receipt: Mapping[str, object]) -> dict[str, dict[str, str | int | None]]:
         files = receipt.get("files")
-        if not isinstance(files, dict) or len(files) > 513:
+        if not isinstance(files, dict) or len(files) > 1025:
             raise ValueError("Ungültiger Installationsbeleg")
         result: dict[str, dict[str, str | int | None]] = {}
         for name, entry in files.items():
             path = Path(name)
             if (
-                not path.is_relative_to(self.layout.package)
+                not any(path.is_relative_to(package) for package in self.layout.packages)
                 and path != self.layout.wrapper
                 or not isinstance(entry, dict)
                 or not isinstance(entry.get("mode"), int)
@@ -380,7 +463,9 @@ class Installer:
         # files remain untouched; remote synthesizer profiles were restored above.
         for name in self._managed(receipt):
             source = Path(name)
-            if source.suffix == ".py" and source.is_relative_to(self.layout.package):
+            if source.suffix == ".py" and any(
+                source.is_relative_to(package) for package in self.layout.packages
+            ):
                 caches = source.parent / "__pycache__"
                 # Interpreters create this directory with their own umask; Speech
                 # Dispatcher starts our module with umask 007. Its private parent
@@ -396,17 +481,18 @@ class Installer:
                     info = cache.lstat()
                     if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid():
                         cache.unlink()
-        if self.layout.package.is_dir():
-            for path in sorted(self.layout.package.rglob("*"), reverse=True):
-                if path.is_dir() and not path.is_symlink():
-                    try:
-                        path.rmdir()
-                    except OSError:
-                        pass
-            try:
-                self.layout.package.rmdir()
-            except OSError:
-                pass
+        for package in self.layout.packages:
+            if package.is_dir():
+                for path in sorted(package.rglob("*"), reverse=True):
+                    if path.is_dir() and not path.is_symlink():
+                        try:
+                            path.rmdir()
+                        except OSError:
+                            pass
+                try:
+                    package.rmdir()
+                except OSError:
+                    pass
 
     def _transaction(
         self, pending: Mapping[Path, tuple[bytes | None, int]], *, remove: bool, was_installed: bool
@@ -437,8 +523,11 @@ class Installer:
 
 
 def orca_version(output: str) -> str | None:
-    """Return the version from `orca --version`, e.g. "51.2" or "52.alpha"."""
-    match = re.search(r"\bOrca version ([^\s,]+)", output)
+    """Return the version from `orca --version`, e.g. "51.2" or "52.alpha".
+
+    A build with its own display name reports it between "Orca" and "version".
+    """
+    match = re.search(r"\bOrca(?: [^\s,:]+){0,3} version ([^\s,]+)", output)
     return match[1] if match else None
 
 
@@ -451,18 +540,186 @@ def verified_orca(version: str | None) -> bool:
     return version is not None and re.fullmatch(r"51\.\d+(\.\d+)?|52\.alpha", version) is not None
 
 
-def prerequisites() -> None:
+CLIENT_ROLE_PROBE = (
+    "import inspect, sys; sys.path.insert(1, sys.argv[1]) if sys.argv[1] else None; "
+    "from orca.command import KeyboardCommand; "
+    "sys.exit(0 if 'available_in_sleep_mode' in inspect.signature(KeyboardCommand).parameters "
+    "else 3)"
+)
+UNSUPPORTED_CLIENT_ROLE = (
+    "Hinweis: Dieses Orca kann keine Remotesitzungen öffnen; ihm fehlen die Erweiterungen "
+    "der Erweiterungsschnittstelle aus der Installationsanleitung. Verbindungen von "
+    "anderen Computern zu diesem Computer funktionieren trotzdem."
+)
+
+
+def orca_launcher(text: str) -> tuple[str, str] | None:
+    """Interpreter and module directory from the `orca` launcher script."""
+    shebang = re.match(r"#!(/\S+)", text)
+    path = re.search(r'^sys\.path\.insert\(1, "([^"\n]+)"\)$', text, re.MULTILINE)
+    if shebang is None:
+        return None
+    return shebang[1], path[1] if path else ""
+
+
+def valid_program(name: str) -> bool:
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", name) is not None
+
+
+def launcher_parts(program: str) -> tuple[str, str] | None:
+    """Interpreter and module directory of an Orca launcher on PATH."""
+    launcher = shutil.which(program)
+    if launcher is None:
+        return None
+    try:
+        with open(launcher, encoding="utf-8") as file:
+            return orca_launcher(file.read(65536))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+PLATFORM_PROBE = (
+    "import json, sys; sys.path.insert(1, sys.argv[1]) if sys.argv[1] else None; "
+    "from orca import orca_platform as p; "
+    "print(json.dumps({'package': getattr(p, 'package', 'orca'), "
+    f"'application_id': getattr(p, 'application_id', {DEFAULT_APPLICATION_ID!r}), "
+    "'datadir': getattr(p, 'datadir', '')}))"
+)
+
+
+def identify(program: str) -> Orca:
+    """Ask the Orca build behind a launcher where it keeps user files and settings."""
+    if not valid_program(program):
+        raise ValueError(f"Ungültiger Name eines Orca-Programms: {program}")
+    values: object = None
+    parts = launcher_parts(program)
+    if parts is not None:
+        try:
+            result = subprocess.run(
+                [parts[0], "-I", "-c", PLATFORM_PROBE, parts[1]],
+                check=True,
+                timeout=15,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+            )
+            values = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            values = None
+    if not isinstance(values, dict):
+        if program == DEFAULT_PROGRAM:
+            # A launcher of another shape is still the distribution's Orca.
+            return Orca()
+        raise RuntimeError(f"Orca-Programm nicht gefunden oder nicht erkannt: {program}")
+    directory, application_id, datadir = (
+        values.get(key) for key in ("package", "application_id", "datadir")
+    )
+    if (
+        not isinstance(directory, str)
+        or not valid_program(directory)
+        or not isinstance(application_id, str)
+        or re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){1,8}", application_id) is None
+        or not isinstance(datadir, str)
+    ):
+        raise RuntimeError(f"Unerwartete Angaben des Orca-Programms: {program}")
+    schemas = None
+    if application_id != DEFAULT_APPLICATION_ID:
+        if not Path(datadir).is_absolute():
+            raise RuntimeError(f"Unerwartete Angaben des Orca-Programms: {program}")
+        schemas = str(Path(datadir) / "glib-2.0/schemas")
+    return Orca(program, directory, application_id, schemas)
+
+
+def selected_programs(
+    requested: Sequence[str] | None, recorded: tuple[str, ...] | None
+) -> tuple[str, ...]:
+    """Programs of this run: those of the installation first, then added ones."""
+    if not requested:
+        return recorded or (DEFAULT_PROGRAM,)
+    for name in requested:
+        if not valid_program(name):
+            raise ValueError(f"Ungültiger Name eines Orca-Programms: {name}")
+    missing = [name for name in recorded or () if name not in requested]
+    if missing:
+        raise ValueError(
+            f"Orca Remote ist auch für {', '.join(missing)} installiert; "
+            "zum Entfernen zuerst --uninstall ausführen"
+        )
+    programs = tuple(dict.fromkeys((*(recorded or ()), *requested)))
+    if len(programs) > MAX_PROGRAMS:
+        raise ValueError("Zu viele Orca-Programme")
+    return programs
+
+
+def identify_all(programs: Sequence[str]) -> tuple[Orca, ...]:
+    orcas = tuple(identify(program) for program in programs)
+    if len({orca.directory for orca in orcas}) != len(orcas):
+        raise ValueError("Mehrere Orca-Programme verwenden dasselbe Benutzerverzeichnis")
+    return orcas
+
+
+def restore_orca_profiles(orcas: Sequence[Orca]) -> Callable[[], None]:
+    """Restore the profiles of every build; undo all of them if one fails."""
+    from .profile_restore import restore_user_profiles
+
+    undo: list[Callable[[], None]] = []
+
+    def rollback() -> None:
+        for step in reversed(undo):
+            step()
+
+    try:
+        for orca in orcas:
+            undo.append(restore_user_profiles(orca.application_id, orca.schema_directory))
+    except BaseException:
+        rollback()
+        raise
+    return rollback
+
+
+def client_role_supported(program: str = DEFAULT_PROGRAM) -> bool | None:
+    """Whether an Orca on PATH can run sessions (None: could not be determined)."""
+    parts = launcher_parts(program)
+    if parts is None:
+        return None
+    try:
+        result = subprocess.run(
+            [parts[0], "-I", "-c", CLIENT_ROLE_PROBE, parts[1]],
+            check=False,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {0: True, 3: False}.get(result.returncode)
+
+
+def report_client_role(orcas: Sequence[Orca] = (Orca(),)) -> None:
+    for orca in orcas:
+        supported = client_role_supported(orca.program)
+        # With one distribution Orca the texts name no program.
+        prefix = "Hinweis" if orcas == (Orca(),) else f"Hinweis zu {orca.program}"
+        if supported is False:
+            print(UNSUPPORTED_CLIENT_ROLE.replace("Hinweis", prefix, 1))
+        elif supported is None:
+            print(f"{prefix}: Ob dieses Orca Remotesitzungen öffnen kann, ließ sich nicht prüfen.")
+
+
+def prerequisites(orcas: Sequence[Orca] = (Orca(),)) -> None:
     if sys.version_info < (3, 11) or platform.machine() != "x86_64":
         raise RuntimeError("Dieses Paket benötigt Python ≥ 3.11 und Linux x86_64")
-    result = subprocess.run(
-        ["orca", "--version"], check=True, capture_output=True, text=True, timeout=15
-    )
-    version = orca_version(result.stdout + result.stderr)
-    if not verified_orca(version):
-        raise RuntimeError(
-            f"Nicht geprüfte Systemversion: orca {version or 'unbekannt'} "
-            "(geprüft: 51.x, 52.alpha)"
+    for orca in orcas:
+        result = subprocess.run(
+            [orca.program, "--version"], check=True, capture_output=True, text=True, timeout=15
         )
+        version = orca_version(result.stdout + result.stderr)
+        if not verified_orca(version):
+            raise RuntimeError(
+                f"Nicht geprüfte Systemversion: {orca.program} {version or 'unbekannt'} "
+                "(geprüft: 51.x, 52.alpha)"
+            )
     for command, expected in (
         (["speech-dispatcher", "--version"], "0.12."),
         (["brltty", "--version"], "6.9.1"),
@@ -491,13 +748,27 @@ def main(source: Path) -> int:
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--check", action="store_true", help="Systemvoraussetzungen prüfen")
     action.add_argument("--uninstall", action="store_true", help="Eigene Installation zurücknehmen")
+    parser.add_argument(
+        "--orca",
+        action="append",
+        metavar="PROGRAMM",
+        help="Orca-Programm, für das installiert wird, etwa ein neben Orca installierter "
+        "Build mit eigenem Namen; mehrfach angeben, um für mehrere zu installieren "
+        "(Vorgabe: die Programme der vorhandenen Installation, sonst orca)",
+    )
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args()
+    if args.uninstall and args.orca:
+        parser.error("--uninstall nimmt die Installation für alle Orca-Programme zurück")
     try:
         if os.geteuid() == 0:
             raise PermissionError("Bitte als Desktop-Benutzer ausführen, ohne sudo/root")
         if args.check:
-            prerequisites()
+            orcas = identify_all(
+                selected_programs(args.orca, Installer(Layout.current()).recorded_programs())
+            )
+            prerequisites(orcas)
+            report_client_role(orcas)
             print(
                 "Installationsvoraussetzungen erfüllt. Die vollständige Funktion von "
                 "Sprache, Braille und Wiederverbindung ist damit noch nicht geprüft."
@@ -509,11 +780,7 @@ def main(source: Path) -> int:
                 "deren Patchstand nicht."
             )
             return 0
-        installer = Installer(Layout.current())
-        from .profile_restore import restore_user_profiles
-
-        installer.profile_cleanup = restore_user_profiles
-        lock = installer.layout.receipt.with_suffix(".lock")
+        lock = Layout.current().receipt.with_suffix(".lock")
         check_parents(lock)
         lock.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -522,18 +789,35 @@ def main(source: Path) -> int:
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                 raise ValueError("Unsichere Installationssperre")
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return run_action(installer, source, args.uninstall)
+            recorded = Installer(Layout.current()).recorded_programs()
+            programs = (
+                recorded or (DEFAULT_PROGRAM,)
+                if args.uninstall
+                else selected_programs(args.orca, recorded)
+            )
+            orcas = identify_all(programs)
+            installer = Installer(
+                Layout.current(tuple(orca.directory for orca in orcas)),
+                functools.partial(approve, orcas=orcas),
+            )
+            installer.programs = programs
+            installer.profile_cleanup = functools.partial(restore_orca_profiles, orcas)
+            return run_action(installer, source, args.uninstall, orcas)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Installation nicht abgeschlossen: {error}", file=sys.stderr)
         return 1
 
 
-def run_action(installer: Installer, source: Path, uninstall: bool) -> int:
+def run_action(
+    installer: Installer, source: Path, uninstall: bool, orcas: Sequence[Orca] = (Orca(),)
+) -> int:
     if uninstall:
         installer.uninstall()
     else:
-        prerequisites()
+        prerequisites(orcas)
         installer.install(source)
+        report_client_role(orcas)
+        print("Installiert für: " + ", ".join(orca.program for orca in orcas))
     print(
         "Fertig. Orca und den eigenen Speech Dispatcher vor der Nutzung neu starten "
         "(am einfachsten ab- und wieder anmelden)."

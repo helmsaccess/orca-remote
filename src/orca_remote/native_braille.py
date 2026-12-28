@@ -10,9 +10,9 @@ import stat
 import struct
 from pathlib import Path
 
-from .braille_protocol import MAX_CELLS, MAX_ROWS, CellDecoder, Input
+from .braille_protocol import CellDecoder, Input
 from .runtime import display_name
-from .wire import ProtocolError
+from .wire import MAX_CELLS, MAX_ROWS, ProtocolError
 
 
 class NativeEndpoint:
