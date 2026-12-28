@@ -26,7 +26,7 @@ With other Orca versions, Orca Remote works on the remote computer only.
 
 ## Matching versions
 
-Orca Remote 0.5.0 belongs to RD Access Orca Mod 2.0.5-orca.28.
+Orca Remote 0.5.1 belongs to RD Access Orca Mod 2.0.5-orca.29.
 Both speak protocol version 4, one version for speech and braille.
 Earlier versions of either side are not supported: a different version is refused, and the screen reader of the computer you sit at announces which side needs an update.
 Always update both computers together.
@@ -73,23 +73,23 @@ Additionally, to open connections from Linux:
 
 Windows computer:
 
-* NVDA 2026.1 or later with [RD Access Orca Mod](https://github.com/helmsaccess/rdAccess) 2.0.5-orca.28
+* NVDA 2026.1 or later with [RD Access Orca Mod](https://github.com/helmsaccess/rdAccess) 2.0.5-orca.29
 * To connect to Linux: the Windows Remote Desktop client (mstsc), and outgoing remote sessions enabled in the add-on (the default)
 
 ## Installation
 
-Download `orca-remote-0.5.0-opensuse-x86_64.run` from the [releases](https://github.com/helmsaccess/orca-remote/releases) and compare it with `SHA256SUMS`.
+Download `orca-remote-0.5.1-opensuse-x86_64.run` from the [releases](https://github.com/helmsaccess/orca-remote/releases) and compare it with `SHA256SUMS`.
 Run it as the desktop user, inside the graphical session, without root rights:
 
 ```sh
-chmod +x orca-remote-0.5.0-opensuse-x86_64.run
-./orca-remote-0.5.0-opensuse-x86_64.run --check
-./orca-remote-0.5.0-opensuse-x86_64.run
+chmod +x orca-remote-0.5.1-opensuse-x86_64.run
+./orca-remote-0.5.1-opensuse-x86_64.run --check
+./orca-remote-0.5.1-opensuse-x86_64.run
 ```
 
 `--check` only checks the requirements.
 Afterwards log out and log in again, so that Orca and Speech Dispatcher load the new components.
-On Windows, install the `.nvda-addon` file of RD Access Orca Mod 2.0.5-orca.28 and restart NVDA.
+On Windows, install the `.nvda-addon` file of RD Access Orca Mod 2.0.5-orca.29 and restart NVDA.
 
 The installer only writes files of the current user:
 
@@ -107,7 +107,7 @@ To update, run a newer `.run` file the same way.
 To remove Orca Remote:
 
 ```sh
-./orca-remote-0.5.0-opensuse-x86_64.run --uninstall
+./orca-remote-0.5.1-opensuse-x86_64.run --uninstall
 ```
 
 Uninstalling revokes the extension approval, removes the installed files, restores files that existed before and switches Orca profiles that still use Orca Remote back to the saved local voice.

@@ -90,7 +90,7 @@ FIRST = {
     # A pickle, as the protocol before version 3 sent.
     "old_peer": b"\x80\x04\x95\x1a\x00\x00\x00\x00\x00\x00\x00",
     "newer_peer": hello(5, "RD Access Orca Mod 9.0"),
-    "good_peer": hello(4, "RD Access Orca Mod 2.0.5-orca.28"),
+    "good_peer": hello(4, "RD Access Orca Mod 2.0.5-orca.29"),
 }
 first = next((data for name, data in FIRST.items() if name in mode), None)
 while True:
@@ -478,7 +478,7 @@ class SessionChainTests(unittest.TestCase):
         assert self.host is not None
         for expected in (
             f"[{self.host.pid}] start ",
-            "peer software=RD_Access_Orca_Mod_2.0.5-orca.28",
+            "peer software=RD_Access_Orca_Mod_2.0.5-orca.29",
             "end reason=logged_off closed=no xfreerdp=12",
             "teardown step=window result=done",
             "teardown step=focus result=",

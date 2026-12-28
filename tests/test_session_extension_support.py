@@ -550,21 +550,21 @@ class SessionEndTests(_SessionTests):
 
     def test_a_session_ended_for_an_unfit_remote_add_on_names_versions_and_what_to_install(self):
         self.extension.VERSION = "0.4.5"
-        self.extension.NVDA_ADDON_VERSION = "2.0.5-orca.28"
+        self.extension.NVDA_ADDON_VERSION = "2.0.5-orca.29"
         for key, peer, text in (
             (
                 "incompatible_older",
                 None,
                 ("Remote session Büro has ended. The remote computer has an older add-on, "
                 "which does not work with Orca Remote 0.4.5 on this computer. Install "
-                "RD Access Orca Mod 2.0.5-orca.28 in NVDA there, or Orca Remote 0.4.5 for Orca."),
+                "RD Access Orca Mod 2.0.5-orca.29 in NVDA there, or Orca Remote 0.4.5 for Orca."),
             ),
             (
                 "incompatible_older",
                 "RD Access Orca Mod 2.0.5-orca.20",
                 ("Remote session Büro has ended. The remote computer has RD Access Orca Mod "
                 "2.0.5-orca.20, which does not work with Orca Remote 0.4.5 on this computer. "
-                "Install RD Access Orca Mod 2.0.5-orca.28 in NVDA there, or Orca Remote 0.4.5 "
+                "Install RD Access Orca Mod 2.0.5-orca.29 in NVDA there, or Orca Remote 0.4.5 "
                 "for Orca."),
             ),
             (

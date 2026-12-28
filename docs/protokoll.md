@@ -60,7 +60,7 @@ wie lokal, oder er ist ein Abstand zum lokalen Wert.
 Die erste Nachricht jeder Seite ist `protocol_version`:
 
 ```json
-{"type": "protocol_version", "version": 4, "channel": "NVDA-SPEECH", "software": "Orca Remote 0.5.0"}
+{"type": "protocol_version", "version": 4, "channel": "NVDA-SPEECH", "software": "Orca Remote 0.5.1"}
 ```
 
 - `version` ist die Protokollversion. Dieses Dokument beschreibt Version 4.
@@ -84,8 +84,8 @@ Die erste Nachricht jeder Seite ist `protocol_version`:
   - Die Ablehnung wird angesagt. Sie nennt beide Software-Texte und die Seite,
     die zu aktualisieren ist: die mit der kleineren Protokollversion; eine
     Gegenstelle ohne Software-Text heißt „eine ältere Erweiterung“. Beispiel:
-    „Remotesitzung abgelehnt: RD Access Orca Mod 2.0.5-orca.28 auf dem
-    Remotecomputer und Orca Remote 0.5.0 auf diesem Computer passen nicht
+    „Remotesitzung abgelehnt: RD Access Orca Mod 2.0.5-orca.29 auf dem
+    Remotecomputer und Orca Remote 0.5.1 auf diesem Computer passen nicht
     zusammen. Aktualisieren Sie die Erweiterung auf dem Remotecomputer.“
   - Gehört wird die Ansage des Clients, also des Screenreaders, vor dem
     der Nutzer sitzt. NVDA sagt dieselbe Ablehnung höchstens alle fünf Minuten an
