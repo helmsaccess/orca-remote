@@ -19,6 +19,7 @@ from .connections import (
     start_session,
     validate,
     validate_all,
+    with_resolvable_host,
 )
 from .session_errors import MESSAGES
 
@@ -360,7 +361,7 @@ class ConnectionList:
             def work() -> None:
                 try:
                     found: str | None = fetch_fingerprint(
-                        candidate.host, candidate.port
+                        with_resolvable_host(candidate).host, candidate.port
                     )
                     problem = ""
                 except InputError as error:
