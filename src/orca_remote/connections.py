@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -185,6 +185,28 @@ def save(connections: list[Connection]) -> None:
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
+
+
+def _resolves(host: str) -> bool:
+    try:
+        socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    return True
+
+
+def with_resolvable_host(conn: Connection) -> Connection:
+    """Fall back to the name in the domain when a short computer name is unknown.
+
+    A network without a search domain does not find "computer" although
+    "computer.example.org" exists and the connection names that domain.
+    """
+    if "." in conn.host or ":" in conn.host or "." not in conn.domain:
+        return conn
+    qualified = f"{conn.host}.{conn.domain}"
+    if _resolves(conn.host) or not _resolves(qualified):
+        return conn
+    return replace(conn, host=qualified)
 
 
 def xfreerdp_arguments(conn: Connection) -> list[str]:
@@ -368,7 +390,7 @@ def start_session(conn: Connection, password: str) -> subprocess.Popen[bytes]:
         conn.name,
         *(["--windowed"] if conn.windowed else []),
         "--",
-        *xfreerdp_arguments(conn),
+        *xfreerdp_arguments(with_resolvable_host(conn)),
     ]
     process = subprocess.Popen(command, stdin=subprocess.PIPE, env=env)
     assert process.stdin is not None

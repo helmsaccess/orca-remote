@@ -172,6 +172,28 @@ class ArgumentsTest(unittest.TestCase):
         )
 
 
+class ShortNameTest(unittest.TestCase):
+    def resolve(self, conn: Connection, known: set[str]) -> str:
+        def lookup(host: str, port: object) -> list[object]:
+            if host not in known:
+                raise OSError
+            return []
+
+        with mock.patch("socket.getaddrinfo", side_effect=lookup):
+            return connections.with_resolvable_host(conn).host
+
+    def test_unknown_short_name_uses_the_domain(self) -> None:
+        conn = Connection("n", "pc", domain="example.org")
+        self.assertEqual(self.resolve(conn, {"pc.example.org"}), "pc.example.org")
+
+    def test_known_short_name_is_kept(self) -> None:
+        conn = Connection("n", "pc", domain="example.org")
+        self.assertEqual(self.resolve(conn, {"pc", "pc.example.org"}), "pc")
+
+    def test_logon_domain_without_dot_is_not_appended(self) -> None:
+        self.assertEqual(self.resolve(Connection("n", "pc", domain="EXAMPLE"), set()), "pc")
+
+
 class X224Test(unittest.TestCase):
     def test_request_bytes(self) -> None:
         request = connections.x224_connection_request()
