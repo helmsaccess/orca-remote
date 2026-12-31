@@ -1,5 +1,12 @@
 # Orca Remote
 
+> **This project has moved to [SilkThread](https://github.com/helmsaccess/SilkThread).**
+> Orca Remote and RD Access Orca Mod were merged into SilkThread, which continues their
+> development for NVDA on Windows and Orca on Linux in one repository.
+> Orca Remote is no longer developed.
+> SilkThread does not connect to Orca Remote or RD Access Orca Mod: both computers need SilkThread.
+> SilkThread has no release yet; its first release will be 0.8.0. Until then the releases here stay available.
+
 Orca Remote connects the [Orca](https://orca.gnome.org/) screen reader on Linux with the screen reader of another computer over an ordinary Remote Desktop (RDP) connection.
 The screen reader in the remote session sends its speech as text, and the computer you sit at speaks it with its own synthesizer and voices.
 Braille cells and braille input travel over the same connection, so your local braille display works in the remote session.
